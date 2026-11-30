@@ -148,4 +148,23 @@ create table coach_labels (
 --     embedding vector(64) not null
 -- );
 
+-- ---------------------------------------------------------------------------
+-- Row Level Security
+-- ---------------------------------------------------------------------------
+-- Supabase exposes the public schema through its Data API. With RLS on and no
+-- policies, that API can't read or write anything. The FastAPI backend connects
+-- as postgres, which bypasses RLS, so it is unaffected.
+
+alter table skaters           enable row level security;
+alter table videos            enable row level security;
+alter table spins             enable row level security;
+alter table frames            enable row level security;
+alter table keypoints         enable row level security;
+alter table position_segments enable row level security;
+alter table spin_features     enable row level security;
+alter table rule_versions     enable row level security;
+alter table level_rules       enable row level security;
+alter table predictions       enable row level security;
+alter table coach_labels      enable row level security;
+
 commit;
