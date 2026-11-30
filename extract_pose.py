@@ -1,0 +1,149 @@
+"""Run MediaPipe Pose on one spin video and save the joint positions.
+
+Usage:
+    .venv/bin/python extract_pose.py videos/my_spin.mp4
+
+Writes to output/<video name>/:
+    keypoints.csv   one row per joint per frame (all 33 MediaPipe landmarks)
+    frames.csv      one row per frame, including frames where no pose was found
+    annotated.mp4   the video with the skeleton drawn on
+"""
+
+import argparse
+import csv
+from pathlib import Path
+
+import cv2
+import mediapipe as mp
+from mediapipe.tasks.python import BaseOptions, vision
+
+DEFAULT_MODEL = Path("models/pose_landmarker_heavy.task")
+
+# Names match the joint values in schema.sql, e.g. "left_shoulder".
+JOINT_NAMES = [lm.name.lower() for lm in vision.PoseLandmark]
+CONNECTIONS = vision.PoseLandmarksConnections.POSE_LANDMARKS
+
+# BGR colors. Left and right sides get different colors so you can spot
+# frames where MediaPipe swaps them as the skater turns away from the camera.
+LEFT_COLOR = (255, 128, 0)    # blue
+RIGHT_COLOR = (0, 128, 255)   # orange
+CENTER_COLOR = (200, 200, 200)
+
+
+def side_color(joint_name):
+    if joint_name.startswith("left_"):
+        return LEFT_COLOR
+    if joint_name.startswith("right_"):
+        return RIGHT_COLOR
+    return CENTER_COLOR
+
+
+def draw_pose(image, landmarks, frame_no):
+    h, w = image.shape[:2]
+    points = [(int(lm.x * w), int(lm.y * h)) for lm in landmarks]
+
+    for conn in CONNECTIONS:
+        color = side_color(JOINT_NAMES[conn.start])
+        cv2.line(image, points[conn.start], points[conn.end], color, 2)
+
+    for name, point, lm in zip(JOINT_NAMES, points, landmarks):
+        # Low-visibility joints are drawn hollow.
+        thickness = -1 if lm.visibility >= 0.5 else 1
+        cv2.circle(image, point, 5, side_color(name), thickness)
+
+    label = f"frame {frame_no}"
+    cv2.putText(image, label, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("video", type=Path)
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    parser.add_argument("--out", type=Path, default=Path("output"))
+    args = parser.parse_args()
+
+    out_dir = args.out / args.video.stem
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    cap = cv2.VideoCapture(str(args.video))
+    if not cap.isOpened():
+        raise SystemExit(f"Could not open {args.video}")
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    print(f"{args.video}: {total} frames, {fps:.2f} fps, {width}x{height}")
+
+    options = vision.PoseLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=str(args.model)),
+        running_mode=vision.RunningMode.VIDEO,
+        num_poses=1,
+    )
+
+    writer = cv2.VideoWriter(
+        str(out_dir / "annotated.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
+    )
+
+    frame_no = 0
+    last_ts = -1
+    missing = []
+
+    with (
+        vision.PoseLandmarker.create_from_options(options) as landmarker,
+        open(out_dir / "keypoints.csv", "w", newline="") as kp_file,
+        open(out_dir / "frames.csv", "w", newline="") as fr_file,
+    ):
+        kp_csv = csv.writer(kp_file)
+        fr_csv = csv.writer(fr_file)
+        kp_csv.writerow(["frame_no", "timestamp_ms", "joint", "x", "y", "z", "visibility", "presence"])
+        fr_csv.writerow(["frame_no", "timestamp_ms", "pose_found"])
+
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+
+            # Use the video's real timestamps: iPhone frame rates vary slightly,
+            # so frame_no / fps drifts. MediaPipe needs them strictly increasing.
+            ts = int(cap.get(cv2.CAP_PROP_POS_MSEC))
+            ts = max(ts, last_ts + 1)
+            last_ts = ts
+
+            # OpenCV reads BGR; MediaPipe expects RGB.
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            result = landmarker.detect_for_video(image, ts)
+
+            found = bool(result.pose_landmarks)
+            fr_csv.writerow([frame_no, ts, found])
+
+            if found:
+                landmarks = result.pose_landmarks[0]
+                for name, lm in zip(JOINT_NAMES, landmarks):
+                    kp_csv.writerow([
+                        frame_no, ts, name,
+                        round(lm.x, 5), round(lm.y, 5), round(lm.z, 5),
+                        round(lm.visibility, 4), round(lm.presence, 4),
+                    ])
+                draw_pose(frame, landmarks, frame_no)
+            else:
+                missing.append(frame_no)
+                cv2.putText(frame, f"frame {frame_no}: NO POSE", (10, 30),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+
+            writer.write(frame)
+            frame_no += 1
+            if frame_no % 50 == 0:
+                print(f"  {frame_no}/{total}")
+
+    cap.release()
+    writer.release()
+
+    print(f"Done: {frame_no} frames, pose found in {frame_no - len(missing)}")
+    if missing:
+        print(f"No pose in {len(missing)} frames: {missing}")
+    print(f"Output in {out_dir}/")
+
+
+if __name__ == "__main__":
+    main()

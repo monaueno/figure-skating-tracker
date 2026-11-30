@@ -3,4 +3,6 @@
 | -------- | ------------------------ | -------- |
 | Nov 16   | Worked through database  | 1        |
 | Nov 20   | Wrote up README.md       | 1        |
+| Nov 27   | Wrote schema.sql         | 1.5      |
+
 
