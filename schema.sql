@@ -21,7 +21,7 @@ create table videos (
     -- Deleting a skater deletes their videos and everything derived from them.
     skater_id   bigint not null references skaters (id) on delete cascade,
     file_url    text   not null unique,
-    fps         int    not null check (fps > 0),
+    fps         real   not null check (fps > 0),
     recorded_at timestamptz,
     uploaded_at timestamptz not null default now()
 );
@@ -68,7 +68,10 @@ create table keypoints (
                    'left_ankle',    'right_ankle')),
     x          real   not null,
     y          real   not null,
-    confidence real   not null check (confidence between 0 and 1),
+    z          real,   -- MediaPipe relative depth, same scale as x
+    -- MediaPipe visibility: likelihood the joint is unoccluded, not position
+    -- accuracy. Meaningful for limbs; near 1.0 for torso joints even when hidden.
+    visibility real   not null check (visibility between 0 and 1),
     -- One row per joint per frame. Also serves as the (frame_id, joint) index.
     unique (frame_id, joint)
 );

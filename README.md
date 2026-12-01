@@ -23,7 +23,9 @@ Video  →  Pose model  →  Joint keypoints  →  Feature extraction  →  Leve
                                                                           Coach enters true level → accuracy tracking
 ```
 
-## 2. Initial ERD
+## 2. ERD
+
+Updated from the initial proposal to match [`schema.sql`](schema.sql). Changes to the live database are in [`migrations/`](migrations/).
 
 ```mermaid
 erDiagram
@@ -32,92 +34,108 @@ erDiagram
   SPINS ||--o{ FRAMES : has
   FRAMES ||--o{ KEYPOINTS : has
   SPINS ||--o{ POSITION_SEGMENTS : "broken into"
-  SPINS ||--|| SPIN_FEATURES : "extracted features"
+  SPINS ||--o| SPIN_FEATURES : "extracted features"
   SPINS ||--o{ PREDICTIONS : predicted
   SPINS ||--o| COACH_LABELS : "labeled by coach"
   SPINS ||--o| SPIN_EMBEDDINGS : "optional"
+  RULE_VERSIONS ||--o{ LEVEL_RULES : defines
+  RULE_VERSIONS ||--o{ PREDICTIONS : "applied in"
 
   SKATERS {
-    int id PK
-    string name
+    bigint id PK
+    text name
     int current_level
   }
   VIDEOS {
-    int id PK
-    int skater_id FK
-    string file_url
-    int fps
-    timestamp recorded_at
+    bigint id PK
+    bigint skater_id FK
+    text file_url "UNIQUE"
+    real fps
+    timestamptz recorded_at
+    timestamptz uploaded_at
   }
   SPINS {
-    int id PK
-    int video_id FK "UNIQUE"
-    string spin_type
+    bigint id PK
+    bigint video_id FK "UNIQUE"
+    text spin_type
     int start_frame
     int end_frame
   }
   FRAMES {
-    int id PK
-    int spin_id FK
-    int frame_no
-    float rotation_angle
-    string position
+    bigint id PK
+    bigint spin_id FK
+    int frame_no "UNIQUE with spin_id"
+    real rotation_angle
+    text position
   }
   KEYPOINTS {
-    int id PK
-    int frame_id FK
-    string joint
-    float x
-    float y
-    float confidence
+    bigint id PK
+    bigint frame_id FK
+    text joint "UNIQUE with frame_id"
+    real x
+    real y
+    real z
+    real visibility
   }
   POSITION_SEGMENTS {
-    int id PK
-    int spin_id FK
-    string position
+    bigint id PK
+    bigint spin_id FK
+    text position
     int start_frame
     int end_frame
-    float revolutions
+    real revolutions
   }
   SPIN_FEATURES {
-    int spin_id PK
-    float revolutions
+    bigint spin_id PK, FK
+    real revolutions
     int position_changes
-    bool difficult_variation
-    float speed_rpm
+    int difficult_variations
+    real speed_rpm
   }
-  PREDICTIONS {
-    int id PK
-    int spin_id FK
-    string model_version
-    string rule_version
-    int predicted_level
-    jsonb explanation
-  }
-  COACH_LABELS {
-    int spin_id PK
-    int true_level
-    string notes
-  }
-  SPIN_EMBEDDINGS {
-    int spin_id PK
-    vector embedding
+  RULE_VERSIONS {
+    text rule_version PK
+    timestamptz created_at
+    text notes
   }
   LEVEL_RULES {
-    int id PK
-    string rule_version
+    bigint id PK
+    text rule_version FK
     int level
-    string spin_type
-    string required_feature
-    float threshold
+    text spin_type
+    text required_feature
+    real threshold
+  }
+  PREDICTIONS {
+    bigint id PK
+    bigint spin_id FK
+    text model_version
+    text rule_version FK
+    int predicted_level
+    jsonb explanation
+    timestamptz created_at
+  }
+  COACH_LABELS {
+    bigint spin_id PK, FK
+    int true_level
+    text notes
+    timestamptz labeled_at
+  }
+  SPIN_EMBEDDINGS {
+    bigint spin_id PK, FK
+    vector embedding
   }
 ```
 
 **Notes**
 - One video holds one spin (a combination spin is still one spin). `UNIQUE (video_id)` enforces this. Different positions live in `position_segments`.
-- `frames` stores per-frame data once. `keypoints` stores one joint in one frame (about 10 joints per frame).
-- `predictions` can have many rows per spin (one per model or rule version). `coach_labels` has at most one true level per spin.
-- `level_rules` is a lookup table, versioned by `rule_version`, so rules can change without redeploying code.
+- `frames` stores per-frame data once. `keypoints` stores one joint in one frame: 13 of MediaPipe's 33 landmarks (nose, shoulders, elbows, wrists, hips, knees, ankles).
+- `keypoints.visibility` is MediaPipe's likelihood that a joint is unoccluded, not a measure of position accuracy. On test footage it was meaningful for limbs but stayed near 1.0 for torso joints even with the skater's back to the camera.
+- `videos.fps` is `real` because phone clips record at non-integer rates (e.g. 30.28 fps), and spin speed is computed from it.
+- Levels are stored as integers: 0 = Base, 1–4 = Level 1–4, enforced with CHECK constraints.
+- `predictions` can have many rows per spin (one per model and rule version). `coach_labels` has at most one true level per spin.
+- `level_rules` is a lookup table, versioned through `rule_versions`, so rules can change without redeploying code. Both `level_rules` and `predictions` reference `rule_versions`, so a prediction can't cite a rule set that doesn't exist.
+- Deleting a skater or video cascades to everything derived from it.
+- Row Level Security is enabled on every table with no policies, so Supabase's public Data API can't read or write them. The backend connects as `postgres`, which bypasses RLS.
 - Videos are stored in object storage. The database holds only the URL.
 
 ## 3. Rough system design
@@ -154,7 +172,7 @@ flowchart LR
 
 **Security boundaries:** only the browser is public. The DB, storage, and worker are private. Auth uses JWT. Uploads go through presigned URLs with file type and size checks. Videos may include minors, so they stay private and deletion cascades.
 
-**Scaling:** about 1,500 keypoint rows per spin (10 joints × 150 frames), so 1,000 spins is about 1.5M rows. A composite index on `keypoints (frame_id, joint)` keeps queries fast. Pose extraction is the bottleneck, so add more stateless workers. If needed later: partition `keypoints`, or move to TimescaleDB.
+**Scaling:** about 3,900 keypoint rows per spin (13 joints × ~300 frames for a 10-second clip at 30 fps), so 1,000 spins is about 3.9M rows. The `UNIQUE (frame_id, joint)` constraint on `keypoints` doubles as the composite index that keeps per-frame lookups fast. Pose extraction is the bottleneck, so add more stateless workers. If needed later: partition `keypoints`, or move to TimescaleDB.
 
 **Cost:** about $0 for the prototype (free tiers, worker on my laptop). Roughly $25–$50/month for a small deployment. 1,000 spins at about 20 MB each is about 20 GB of storage, under $1/month.
 
