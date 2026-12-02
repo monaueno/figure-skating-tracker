@@ -80,8 +80,10 @@ def main():
         num_poses=1,
     )
 
+    # H.264 ("avc1") so QuickTime and browsers can play it. OpenCV's common
+    # "mp4v" example writes MPEG-4 Part 2, which macOS won't open.
     writer = cv2.VideoWriter(
-        str(out_dir / "annotated.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
+        str(out_dir / "annotated.mp4"), cv2.VideoWriter_fourcc(*"avc1"), fps, (width, height)
     )
 
     frame_no = 0
