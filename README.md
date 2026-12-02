@@ -29,7 +29,7 @@ Updated from the initial proposal to match [`schema.sql`](schema.sql). Changes t
 
 ```mermaid
 erDiagram
-  SKATERS ||--o{ VIDEOS : records
+  SKATERS |o--o{ VIDEOS : "optionally records"
   VIDEOS ||--|| SPINS : contains
   SPINS ||--o{ FRAMES : has
   FRAMES ||--o{ KEYPOINTS : has
@@ -48,7 +48,7 @@ erDiagram
   }
   VIDEOS {
     bigint id PK
-    bigint skater_id FK
+    bigint skater_id FK "nullable"
     text file_url "UNIQUE"
     real fps
     timestamptz recorded_at
@@ -134,6 +134,7 @@ erDiagram
 - Levels are stored as integers: 0 = Base, 1–4 = Level 1–4, enforced with CHECK constraints.
 - `predictions` can have many rows per spin (one per model and rule version). `coach_labels` has at most one true level per spin.
 - `level_rules` is a lookup table, versioned through `rule_versions`, so rules can change without redeploying code. Both `level_rules` and `predictions` reference `rule_versions`, so a prediction can't cite a rule set that doesn't exist.
+- Skaters are optional: a video can be analyzed without saying whose it is (`videos.skater_id` is nullable). Requiring them again is one migration once every video has a skater.
 - Deleting a skater or video cascades to everything derived from it.
 - Row Level Security is enabled on every table with no policies, so Supabase's public Data API can't read or write them. The backend connects as `postgres`, which bypasses RLS.
 - Videos are stored in object storage. The database holds only the URL.

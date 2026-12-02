@@ -18,8 +18,9 @@ create table skaters (
 
 create table videos (
     id          bigint generated always as identity primary key,
-    -- Deleting a skater deletes their videos and everything derived from them.
-    skater_id   bigint not null references skaters (id) on delete cascade,
+    -- Optional for now (see migrations/004). Deleting a skater deletes their
+    -- videos and everything derived from them.
+    skater_id   bigint references skaters (id) on delete cascade,
     file_url    text   not null unique,
     fps         real   not null check (fps > 0),
     recorded_at timestamptz,
