@@ -44,39 +44,39 @@ def read_csv(path):
         return list(csv.DictReader(f))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("out_dir", type=Path, help="folder written by extract_pose.py")
-    parser.add_argument("--spin-type", required=True, choices=SPIN_TYPES)
-    parser.add_argument("--start", type=int, required=True, help="first frame of the spin")
-    parser.add_argument("--end", type=int, required=True, help="last frame of the spin")
-    parser.add_argument("--replace", action="store_true",
-                        help="delete this video (and everything under it) first")
-    args = parser.parse_args()
+def load(out_dir, spin_type, start, end, video=None, replace=False, log=print):
+    """Load one extract_pose.py output folder. Returns the new video and spin ids.
 
-    video = find_video(args.out_dir)
+    Raises ValueError for bad input or if the video is already loaded
+    (unless replace=True).
+    """
+    out_dir = Path(out_dir)
+    video = Path(video) if video else find_video(out_dir)
+    if spin_type not in SPIN_TYPES:
+        raise ValueError(f"spin type must be one of {', '.join(SPIN_TYPES)}")
+
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS)
     cap.release()
 
-    frames = read_csv(args.out_dir / "frames.csv")
-    keypoints = [r for r in read_csv(args.out_dir / "keypoints.csv") if r["joint"] in JOINTS]
+    frames = read_csv(out_dir / "frames.csv")
+    keypoints = [r for r in read_csv(out_dir / "keypoints.csv") if r["joint"] in JOINTS]
 
     last_frame = len(frames) - 1
-    if not 0 <= args.start < args.end <= last_frame:
-        raise SystemExit(f"--start/--end must satisfy 0 <= start < end <= {last_frame}")
+    if not 0 <= start < end <= last_frame:
+        raise ValueError(f"start/end must satisfy 0 <= start < end <= {last_frame}")
 
-    print(f"{video}: {len(frames)} frames, {len(keypoints)} keypoints, {fps:.2f} fps")
+    log(f"{video}: {len(frames)} frames, {len(keypoints)} keypoints, {fps:.2f} fps")
 
     load_dotenv(".env")
     timings = {}
 
     # The with-block commits on success and rolls back if anything raises.
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn, conn.cursor() as cur:
-        if args.replace:
+        if replace:
             cur.execute("delete from videos where file_url = %s", (str(video),))
             if cur.rowcount:
-                print("Replaced the existing copy of this video")
+                log("Replaced the existing copy of this video")
 
         try:
             cur.execute(
@@ -84,13 +84,13 @@ def main():
                 (str(video), fps),
             )
         except psycopg.errors.UniqueViolation:
-            raise SystemExit(f"{video} is already loaded. Rerun with --replace to reload it.")
+            raise ValueError(f"{video} is already loaded. Rerun with --replace to reload it.")
         video_id = cur.fetchone()[0]
 
         cur.execute(
             """insert into spins (video_id, spin_type, start_frame, end_frame)
                values (%s, %s, %s, %s) returning id""",
-            (video_id, args.spin_type, args.start, args.end),
+            (video_id, spin_type, start, end),
         )
         spin_id = cur.fetchone()[0]
 
@@ -124,11 +124,27 @@ def main():
         )
         n_frames, n_keypoints = cur.fetchone()
 
-    print(f"Loaded video {video_id}, spin {spin_id} ({args.spin_type}, frames {args.start}-{args.end})")
-    print(f"  frames:    {n_frames} rows in {timings['frames'] * 1000:.0f} ms")
-    print(f"  keypoints: {n_keypoints} rows in {timings['keypoints'] * 1000:.0f} ms")
+    log(f"Loaded video {video_id}, spin {spin_id} ({spin_type}, frames {start}-{end})")
+    log(f"  frames:    {n_frames} rows in {timings['frames'] * 1000:.0f} ms")
+    log(f"  keypoints: {n_keypoints} rows in {timings['keypoints'] * 1000:.0f} ms")
     if n_frames != len(frames) or n_keypoints != len(keypoints):
-        print("  WARNING: row counts don't match the CSVs")
+        log("  WARNING: row counts don't match the CSVs")
+    return {"video_id": video_id, "spin_id": spin_id, "frames": n_frames}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("out_dir", type=Path, help="folder written by extract_pose.py")
+    parser.add_argument("--spin-type", required=True, choices=SPIN_TYPES)
+    parser.add_argument("--start", type=int, required=True, help="first frame of the spin")
+    parser.add_argument("--end", type=int, required=True, help="last frame of the spin")
+    parser.add_argument("--replace", action="store_true",
+                        help="delete this video (and everything under it) first")
+    args = parser.parse_args()
+    try:
+        load(args.out_dir, args.spin_type, args.start, args.end, replace=args.replace)
+    except ValueError as e:
+        raise SystemExit(str(e))
 
 
 if __name__ == "__main__":

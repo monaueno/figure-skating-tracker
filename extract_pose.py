@@ -55,27 +55,26 @@ def draw_pose(image, landmarks, frame_no):
     cv2.putText(image, label, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("video", type=Path)
-    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
-    parser.add_argument("--out", type=Path, default=Path("output"))
-    args = parser.parse_args()
+def extract(video, model=DEFAULT_MODEL, out_root=Path("output"), log=print):
+    """Run pose estimation on one video. Returns the output folder and frame counts.
 
-    out_dir = args.out / args.video.stem
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    cap = cv2.VideoCapture(str(args.video))
+    Raises ValueError if the file can't be read as a video.
+    """
+    video = Path(video)
+    cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
-        raise SystemExit(f"Could not open {args.video}")
+        raise ValueError(f"Could not open {video} as a video")
+
+    out_dir = Path(out_root) / video.stem
+    out_dir.mkdir(parents=True, exist_ok=True)
     fps = cap.get(cv2.CAP_PROP_FPS)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    print(f"{args.video}: {total} frames, {fps:.2f} fps, {width}x{height}")
+    log(f"{video}: {total} frames, {fps:.2f} fps, {width}x{height}")
 
     options = vision.PoseLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=str(args.model)),
+        base_options=BaseOptions(model_asset_path=str(model)),
         running_mode=vision.RunningMode.VIDEO,
         num_poses=1,
     )
@@ -136,15 +135,31 @@ def main():
             writer.write(frame)
             frame_no += 1
             if frame_no % 50 == 0:
-                print(f"  {frame_no}/{total}")
+                log(f"  {frame_no}/{total}")
 
     cap.release()
     writer.release()
 
-    print(f"Done: {frame_no} frames, pose found in {frame_no - len(missing)}")
+    if frame_no == 0:
+        raise ValueError(f"{video} has no readable frames")
+
+    log(f"Done: {frame_no} frames, pose found in {frame_no - len(missing)}")
     if missing:
-        print(f"No pose in {len(missing)} frames: {missing}")
-    print(f"Output in {out_dir}/")
+        log(f"No pose in {len(missing)} frames: {missing}")
+    log(f"Output in {out_dir}/")
+    return {"out_dir": out_dir, "frames": frame_no, "missing": missing}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("video", type=Path)
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    parser.add_argument("--out", type=Path, default=Path("output"))
+    args = parser.parse_args()
+    try:
+        extract(args.video, args.model, args.out)
+    except ValueError as e:
+        raise SystemExit(str(e))
 
 
 if __name__ == "__main__":

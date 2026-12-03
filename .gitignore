@@ -5,3 +5,4 @@ videos/
 .agents/
 models/
 output/
+__pycache__/

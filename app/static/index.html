@@ -94,6 +94,25 @@
   .status.error { color: var(--bad); }
   .empty { padding: 40px; color: var(--ink-2); text-align: center; }
 
+  .drop { margin: 12px; padding: 14px 10px; border: 2px dashed var(--line); border-radius: var(--radius);
+          text-align: center; color: var(--ink-2); cursor: pointer; }
+  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+  .drop strong { display: block; color: var(--ink); }
+  .queue { margin: 0 12px 12px; }
+  .queue-item { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .queue-item .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queue-item select { font: inherit; width: 100%; margin-top: 4px; padding: 3px 4px; border-radius: 6px;
+                       background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+  .queue-item .qstatus { margin-top: 3px; color: var(--ink-2); }
+  .queue-item .qstatus.error { color: var(--bad); }
+  .queue-item .qstatus.done { color: var(--good); }
+  .queue-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .queue-actions .btn { flex: 1; }
+  .window-warning { color: var(--bad); font-weight: 600; }
+  .unsaved { color: var(--bad); font-size: 12px; font-weight: 600; }
+  select.spin-type { font: inherit; width: 100%; padding: 6px 8px; border-radius: 8px;
+                     background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+
   @media (max-width: 1000px) {
     .layout { grid-template-columns: 1fr; height: auto; }
     aside { max-height: 220px; }
@@ -107,19 +126,29 @@
   <span class="summary" id="summary"></span>
 </header>
 <div class="layout">
-  <aside id="list"></aside>
+  <aside>
+    <div class="drop" id="drop" tabindex="0">
+      <strong>Add spin videos</strong>
+      Drop .mp4 or .mov files here, or click to choose
+    </div>
+    <input type="file" id="file-input" accept=".mp4,.mov,.m4v,video/mp4,video/quicktime" multiple hidden>
+    <div class="queue" id="queue"></div>
+    <div id="list"></div>
+  </aside>
   <main class="viewer" id="viewer"><div class="empty">Loading…</div></main>
   <section class="form" id="form"></section>
 </div>
 
 <script>
 const LEVEL_NAMES = ["Base", "Level 1", "Level 2", "Level 3", "Level 4"];
+const SPIN_TYPES = ["upright", "layback", "camel", "sit", "combination"];
 const short = (l) => l == null ? "—" : (l === 0 ? "B" : "L" + l);
 
 let features = [];
 let spins = [];
 let current = null;   // the spin being edited
-let draft = null;     // unsaved edits for it
+let draft = null;     // edits for it
+const drafts = {};    // spin id -> unsaved edits, so switching spins never loses work
 
 async function api(path, options) {
   const res = await fetch(path, options);
@@ -164,7 +193,7 @@ function renderList() {
     if (s.true_level != null && s.predicted_level != null)
       predClass = s.true_level === s.predicted_level ? "match" : "miss";
     btn.innerHTML = `
-      <div class="title">Spin ${s.id} · ${s.spin_type}</div>
+      <div class="title">Spin ${s.id} · ${s.spin_type}${drafts[s.id]?.dirty ? ' <span class="unsaved">● unsaved</span>' : ""}</div>
       <div class="file"></div>
       <div class="chips">
         <span class="chip">True ${short(s.true_level)}</span>
@@ -176,16 +205,23 @@ function renderList() {
   }
 }
 
-function select(id) {
-  current = spins.find(s => s.id === id);
-  draft = {
+function freshDraft(current) {
+  return {
+    spin_type: current.spin_type,
     start_frame: current.start_frame,
     end_frame: current.end_frame,
     true_level: current.true_level,
     true_revolutions: current.true_revolutions,
     notes: current.notes || "",
     features: { ...current.features },
+    dirty: false,
   };
+}
+
+function select(id) {
+  current = spins.find(s => s.id === id);
+  draft = drafts[id] ?? freshDraft(current);
+  drafts[id] = draft;
   try { localStorage.setItem("spin-labeler:last", id); } catch {}
   renderList();
   renderViewer();
@@ -209,6 +245,7 @@ function renderViewer() {
     </div>
     <div class="window-row">
       Spin window: frames <strong id="win">${draft.start_frame}–${draft.end_frame}</strong>
+      <span class="window-warning" id="win-warning"></span>
       <button class="btn" id="set-start">Set start here</button>
       <button class="btn" id="set-end">Set end here</button>
       <button class="btn" id="go-start">Go to start</button>
@@ -238,12 +275,16 @@ function renderViewer() {
   viewer.querySelectorAll("[data-step]").forEach(b =>
     b.onclick = () => goTo(frameAt(video.currentTime) + Number(b.dataset.step)));
   document.getElementById("play").onclick = () => video.paused ? video.play() : video.pause();
-  const updateWindow = () => {
+  const updateWindow = (edited) => {
+    if (edited) markDirty();
     document.getElementById("win").textContent = `${draft.start_frame}–${draft.end_frame}`;
+    document.getElementById("win-warning").textContent =
+      draft.start_frame === 0 && draft.end_frame === last ? "(whole clip — set start and end)" : "";
     renderForm(true);
   };
-  document.getElementById("set-start").onclick = () => { draft.start_frame = frameAt(video.currentTime); updateWindow(); };
-  document.getElementById("set-end").onclick = () => { draft.end_frame = frameAt(video.currentTime); updateWindow(); };
+  updateWindow();
+  document.getElementById("set-start").onclick = () => { draft.start_frame = frameAt(video.currentTime); updateWindow(true); };
+  document.getElementById("set-end").onclick = () => { draft.end_frame = frameAt(video.currentTime); updateWindow(true); };
   document.getElementById("go-start").onclick = () => goTo(draft.start_frame);
   document.getElementById("go-end").onclick = () => goTo(draft.end_frame);
 
@@ -296,6 +337,13 @@ function renderForm(keepStatus) {
     </div>
 
     <div class="field">
+      <label for="spin-type">Spin type</label>
+      <select id="spin-type" class="spin-type">
+        ${SPIN_TYPES.map(t => `<option value="${t}" ${draft.spin_type === t ? "selected" : ""}>${t}</option>`).join("")}
+      </select>
+    </div>
+
+    <div class="field">
       <span class="label">True level</span>
       <div class="levels">
         ${LEVEL_NAMES.map((n, i) => `<button class="btn ${truth === i ? "on" : ""}" data-level="${i}">${i === 0 ? "Base" : i}</button>`).join("")}
@@ -339,12 +387,12 @@ function renderForm(keepStatus) {
     if (f.max_per_spin > 1) {
       input = document.createElement("select");
       for (let i = 0; i <= f.max_per_spin; i++) input.add(new Option(String(i), i, false, i === n));
-      input.onchange = () => { draft.features[f.code] = Number(input.value); renderForm(true); };
+      input.onchange = () => { draft.features[f.code] = Number(input.value); markDirty(); renderForm(true); };
     } else {
       input = document.createElement("input");
       input.type = "checkbox";
       input.checked = n > 0;
-      input.onchange = () => { draft.features[f.code] = input.checked ? 1 : 0; renderForm(true); };
+      input.onchange = () => { draft.features[f.code] = input.checked ? 1 : 0; markDirty(); renderForm(true); };
     }
     input.id = id;
     const label = document.createElement("label");
@@ -362,12 +410,25 @@ function renderForm(keepStatus) {
   form.querySelectorAll("[data-level]").forEach(b => b.onclick = () => {
     const level = Number(b.dataset.level);
     draft.true_level = draft.true_level === level ? null : level;
+    markDirty();
     renderForm(true);
   });
-  document.getElementById("revs").oninput = (e) =>
-    draft.true_revolutions = e.target.value === "" ? null : Number(e.target.value);
-  document.getElementById("notes").oninput = (e) => draft.notes = e.target.value;
+  document.getElementById("revs").oninput = (e) => {
+    draft.true_revolutions = e.target.value === "" ? null : Number(e.target.value); markDirty(); };
+  document.getElementById("notes").oninput = (e) => { draft.notes = e.target.value; markDirty(); };
+  document.getElementById("spin-type").onchange = (e) => { draft.spin_type = e.target.value; markDirty(); };
+  if (draft.dirty && !keepStatus) showUnsaved();
   document.getElementById("save").onclick = save;
+}
+
+function showUnsaved() {
+  const status = document.querySelector("#form .status");
+  if (status) { status.className = "status error"; status.textContent = "● Unsaved changes"; }
+}
+
+function markDirty() {
+  if (!draft.dirty) { draft.dirty = true; renderList(); }
+  showUnsaved();
 }
 
 async function save() {
@@ -380,11 +441,13 @@ async function save() {
     await api(`/api/spins/${current.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(draft),
+      body: JSON.stringify({ ...draft, dirty: undefined }),
     });
     const id = current.id;
+    delete drafts[id];
     spins = await api("/api/spins");
     current = spins.find(s => s.id === id);
+    draft = drafts[id] = freshDraft(current);
     renderSummary();
     renderList();
     renderForm();
@@ -392,12 +455,136 @@ async function save() {
     done.textContent = "Saved ✓";
   } catch (err) {
     status.className = "status error";
-    status.textContent = "Not saved: " + err.message;
+    status.textContent = "✗ Not saved: " + err.message;
   } finally {
     const b = document.getElementById("save");
     if (b) b.disabled = false;
   }
 }
+
+// ---------- uploading ----------
+
+let queue = [];   // {file, spinType, status, error, spinId}
+let uploading = false;
+
+function addFiles(fileList) {
+  for (const file of fileList) {
+    const ext = file.name.split(".").pop().toLowerCase();
+    if (!["mp4", "mov", "m4v"].includes(ext)) {
+      queue.push({ file, spinType: "", status: "error", error: "Not an .mp4, .mov or .m4v file" });
+    } else {
+      queue.push({ file, spinType: "", status: "waiting" });
+    }
+  }
+  renderQueue();
+}
+
+function renderQueue() {
+  const el = document.getElementById("queue");
+  if (!queue.length) { el.innerHTML = ""; return; }
+  el.innerHTML = "";
+  queue.forEach((item, i) => {
+    const row = document.createElement("div");
+    row.className = "queue-item";
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = item.file.name;
+    row.append(name);
+
+    if (item.status === "waiting") {
+      const sel = document.createElement("select");
+      sel.add(new Option("Spin type…", ""));
+      for (const t of SPIN_TYPES) sel.add(new Option(t, t, false, item.spinType === t));
+      sel.disabled = uploading;
+      sel.onchange = () => { item.spinType = sel.value; renderQueue(); };
+      row.append(sel);
+    }
+    const st = document.createElement("div");
+    st.className = "qstatus" + (item.status === "error" ? " error" : item.status === "done" ? " done" : "");
+    st.textContent = {
+      waiting: item.spinType ? "Ready" : "Choose a spin type",
+      processing: `Running pose estimation… ${item.elapsed || 0}s`,
+      done: `Added as spin ${item.spinId}` + (item.noPose ? ` · no pose in ${item.noPose} frames` : ""),
+      error: item.error,
+    }[item.status];
+    row.append(st);
+    el.append(row);
+  });
+
+  const waiting = queue.filter(q => q.status === "waiting");
+  const actions = document.createElement("div");
+  actions.className = "queue-actions";
+  if (waiting.length) {
+    const go = document.createElement("button");
+    go.className = "btn primary";
+    go.textContent = uploading ? "Processing…" : `Process ${waiting.length} video${waiting.length > 1 ? "s" : ""}`;
+    go.disabled = uploading || waiting.some(q => !q.spinType);
+    go.onclick = processQueue;
+    actions.append(go);
+  }
+  if (!uploading) {
+    const clear = document.createElement("button");
+    clear.className = "btn";
+    clear.textContent = waiting.length ? "Cancel" : "Clear";
+    clear.onclick = () => { queue = []; renderQueue(); };
+    actions.append(clear);
+  }
+  el.append(actions);
+  if (waiting.length && !uploading) {
+    const hint = document.createElement("div");
+    hint.className = "hint";
+    hint.style.marginTop = "6px";
+    hint.textContent = "File names are stored in the database, so don't use skaters' names.";
+    el.append(hint);
+  }
+}
+
+async function processQueue() {
+  uploading = true;
+  let firstNew = null;
+  for (const item of queue.filter(q => q.status === "waiting")) {
+    item.status = "processing";
+    item.elapsed = 0;
+    const timer = setInterval(() => { item.elapsed++; renderQueue(); }, 1000);
+    renderQueue();
+    try {
+      const body = new FormData();
+      body.append("file", item.file);
+      body.append("spin_type", item.spinType);
+      const res = await api("/api/upload", { method: "POST", body });
+      item.status = "done";
+      item.spinId = res.spin_id;
+      item.noPose = res.frames_without_pose;
+      firstNew ??= res.spin_id;
+      spins = await api("/api/spins");
+      renderSummary();
+      renderList();
+    } catch (err) {
+      item.status = "error";
+      item.error = "Failed: " + err.message;
+    } finally {
+      clearInterval(timer);
+      renderQueue();
+    }
+  }
+  uploading = false;
+  renderQueue();
+  if (firstNew != null) select(firstNew);
+}
+
+const drop = document.getElementById("drop");
+const fileInput = document.getElementById("file-input");
+drop.onclick = () => fileInput.click();
+drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } };
+fileInput.onchange = () => { addFiles(fileInput.files); fileInput.value = ""; };
+// Accept drops anywhere on the page, and stop the browser from opening the file.
+document.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) drop.classList.remove("over"); });
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  drop.classList.remove("over");
+  if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
+});
 
 (async function init() {
   try {

@@ -1,4 +1,4 @@
-"""Local labeling page: watch each spin, enter its true level, compare with predictions.
+"""Local labeling page: upload spins, enter their true level, compare with predictions.
 
 Run from the project root:
     .venv/bin/uvicorn app.main:app --reload
@@ -7,20 +7,29 @@ Then open http://127.0.0.1:8000. It only listens on your own machine.
 """
 
 import os
+import re
+import shutil
 from pathlib import Path
+from typing import Literal
 
 import psycopg
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
+
+from extract_pose import extract
+from load_pose import SPIN_TYPES, load
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
 
 load_dotenv(ROOT / ".env")
 DATABASE_URL = os.environ["DATABASE_URL"]
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
+MAX_UPLOAD_BYTES = 1024 * 1024 * 1024  # 1 GB
 
 app = FastAPI(title="Spin labeler")
 
@@ -30,6 +39,7 @@ def connect():
 
 
 class LabelIn(BaseModel):
+    spin_type: Literal[tuple(SPIN_TYPES)] | None = None
     start_frame: int = Field(ge=0)
     end_frame: int = Field(ge=0)
     true_level: int | None = Field(default=None, ge=0, le=4)
@@ -109,8 +119,10 @@ def save_label(spin_id: int, label: LabelIn):
         # All of this commits together, or not at all.
         with conn.transaction():
             conn.execute(
-                "update spins set start_frame = %s, end_frame = %s where id = %s",
-                (label.start_frame, label.end_frame, spin_id),
+                """update spins set start_frame = %s, end_frame = %s,
+                                    spin_type = coalesce(%s, spin_type)
+                   where id = %s""",
+                (label.start_frame, label.end_frame, label.spin_type, spin_id),
             )
             if label.true_level is None:
                 # No level means no label; feature labels go with it (cascade).
@@ -150,3 +162,59 @@ def video(spin_id: int):
     if not path.exists():
         raise HTTPException(404, f"No annotated video at {path.relative_to(ROOT)}. Run extract_pose.py.")
     return FileResponse(path, media_type="video/mp4")
+
+
+def unique_stem(filename):
+    """A safe, unused name for an uploaded clip, e.g. 'IMG 1234 (2).MOV' -> 'IMG_1234_2'."""
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(filename).stem).strip("_") or "clip"
+    candidate, n = stem, 2
+    # Check both folders: output/ is keyed by stem, so IMG_1.mov and IMG_1.mp4 would collide.
+    while any((ROOT / "videos").glob(candidate + ".*")) or (ROOT / "output" / candidate).exists():
+        candidate, n = f"{stem}_{n}", n + 1
+    return candidate
+
+
+@app.post("/api/upload")
+def upload(file: UploadFile, spin_type: str = Form(...)):
+    """Save a clip, run pose estimation, and load it. The spin window starts as the
+    whole clip; set the real start and end on the labeling page."""
+    if spin_type not in SPIN_TYPES:
+        raise HTTPException(400, f"Spin type must be one of {', '.join(SPIN_TYPES)}.")
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in VIDEO_EXTENSIONS:
+        raise HTTPException(400, f"Only {', '.join(sorted(VIDEO_EXTENSIONS))} files are supported.")
+
+    stem = unique_stem(file.filename)
+    video = Path("videos") / (stem + ext)  # relative, like the paths load_pose.py stores
+    out_dir = ROOT / "output" / stem
+    (ROOT / "videos").mkdir(exist_ok=True)
+
+    try:
+        size = 0
+        with open(ROOT / video, "wb") as f:
+            while chunk := file.file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, "Video is larger than 1 GB.")
+                f.write(chunk)
+
+        result = extract(ROOT / video, ROOT / "models" / "pose_landmarker_heavy.task",
+                         ROOT / "output", log=lambda *_: None)
+        loaded = load(out_dir, spin_type, 0, result["frames"] - 1, video=video,
+                      log=lambda *_: None)
+    except Exception as e:
+        # Leave nothing half-processed behind, so the same file can be retried.
+        (ROOT / video).unlink(missing_ok=True)
+        shutil.rmtree(out_dir, ignore_errors=True)
+        if isinstance(e, HTTPException):
+            raise
+        if isinstance(e, ValueError):
+            raise HTTPException(400, str(e))
+        raise HTTPException(500, f"Processing failed: {e}")
+
+    return {
+        "spin_id": loaded["spin_id"],
+        "file": video.name,
+        "frames": result["frames"],
+        "frames_without_pose": len(result["missing"]),
+    }
