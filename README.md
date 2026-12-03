@@ -40,6 +40,8 @@ erDiagram
   SPINS ||--o| SPIN_EMBEDDINGS : "optional"
   RULE_VERSIONS ||--o{ LEVEL_RULES : defines
   RULE_VERSIONS ||--o{ PREDICTIONS : "applied in"
+  COACH_LABELS ||--o{ COACH_LABEL_FEATURES : "features present"
+  LEVEL_FEATURES ||--o{ COACH_LABEL_FEATURES : "labeled as"
 
   SKATERS {
     bigint id PK
@@ -117,8 +119,21 @@ erDiagram
   COACH_LABELS {
     bigint spin_id PK, FK
     int true_level
+    real true_revolutions
     text notes
     timestamptz labeled_at
+  }
+  LEVEL_FEATURES {
+    text code PK
+    text name
+    int display_order "UNIQUE"
+    int max_per_spin
+    bool qualifies_for_level_4
+  }
+  COACH_LABEL_FEATURES {
+    bigint spin_id PK, FK
+    text feature_code PK, FK
+    int count
   }
   SPIN_EMBEDDINGS {
     bigint spin_id PK, FK
@@ -132,6 +147,7 @@ erDiagram
 - `keypoints.visibility` is MediaPipe's likelihood that a joint is unoccluded, not a measure of position accuracy. On test footage it was meaningful for limbs but stayed near 1.0 for torso joints even with the skater's back to the camera.
 - `videos.fps` is `real` because phone clips record at non-integer rates (e.g. 30.28 fps), and spin speed is computed from it.
 - Levels are stored as integers: 0 = Base, 1–4 = Level 1–4, enforced with CHECK constraints.
+- `level_features` holds the 15 ISU spin level features (2026-27). A level is the number of valid features, capped at 4, and Level 4 also needs a feature with `qualifies_for_level_4`. `coach_label_features` records which features the coach saw in each spin (difficult variations can count twice), so detection can be scored feature by feature, not just on the final level. `coach_labels.true_revolutions` is the coach's hand count, the ground truth for the revolution counter.
 - `predictions` can have many rows per spin (one per model and rule version). `coach_labels` has at most one true level per spin.
 - `level_rules` is a lookup table, versioned through `rule_versions`, so rules can change without redeploying code. Both `level_rules` and `predictions` reference `rule_versions`, so a prediction can't cite a rule set that doesn't exist.
 - Skaters are optional: a video can be analyzed without saying whose it is (`videos.skater_id` is nullable). Requiring them again is one migration once every video has a skater.

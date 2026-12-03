@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spin Labeler</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #161615; --ink-2: #55544f; --muted: #8a8882;
+    --line: #e3e2dd; --accent: #2a78d6; --accent-ink: #ffffff; --accent-soft: #e7f0fb;
+    --good: #0c7d0c; --good-soft: #e5f4e5; --bad: #c03434; --bad-soft: #fbe9e9;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121211; --panel: #1c1c1b; --ink: #f3f3f1; --ink-2: #c3c2b7; --muted: #8a8882;
+      --line: #33332f; --accent: #5598e7; --accent-ink: #0b0b0b; --accent-soft: #1c2d43;
+      --good: #4cc44c; --good-soft: #17301a; --bad: #ee6b6b; --bad-soft: #3a1c1c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; }
+  header .summary { color: var(--ink-2); }
+  .layout { display: grid; grid-template-columns: 240px minmax(0, 1fr) 380px;
+            height: calc(100vh - 51px); }
+  aside, .viewer, .form { overflow-y: auto; }
+  aside { border-right: 1px solid var(--line); background: var(--panel); }
+
+  .spin-item { display: block; width: 100%; text-align: left; padding: 10px 14px;
+               border: 0; border-bottom: 1px solid var(--line); background: none;
+               color: inherit; font: inherit; cursor: pointer; }
+  .spin-item:hover { background: var(--bg); }
+  .spin-item.active { background: var(--accent-soft); }
+  .spin-item .title { font-weight: 600; }
+  .spin-item .file { color: var(--muted); font-size: 12px; overflow: hidden;
+                     text-overflow: ellipsis; white-space: nowrap; }
+  .chips { display: flex; gap: 6px; margin-top: 4px; font-size: 12px; color: var(--ink-2); }
+  .chip { padding: 1px 7px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); }
+  .chip.match { background: var(--good-soft); border-color: transparent; color: var(--good); }
+  .chip.miss { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
+
+  .viewer { padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  video { max-height: calc(100vh - 210px); max-width: 100%; background: #000; border-radius: var(--radius); }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+  .frame-readout { font-variant-numeric: tabular-nums; min-width: 150px; text-align: center; }
+  .frame-readout strong { font-size: 18px; }
+  .window-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center;
+                color: var(--ink-2); }
+  .hint { color: var(--muted); font-size: 12px; }
+
+  button.btn { font: inherit; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--line);
+               background: var(--panel); color: var(--ink); cursor: pointer; }
+  button.btn:hover { border-color: var(--muted); }
+  button.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent;
+                       font-weight: 600; }
+  button.btn:disabled { opacity: .5; cursor: default; }
+
+  .form { border-left: 1px solid var(--line); background: var(--panel); padding: 16px 18px; }
+  .card { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 14px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2);
+             margin: 0 0 10px; }
+  .big { font-size: 26px; font-weight: 700; }
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .compare .label { color: var(--ink-2); font-size: 12px; }
+  .verdict { margin-top: 8px; font-weight: 600; }
+  .verdict.match { color: var(--good); } .verdict.miss { color: var(--bad); }
+  pre.explain { white-space: pre-wrap; font-size: 12px; background: var(--bg); padding: 8px;
+                border-radius: 6px; margin: 8px 0 0; }
+
+  .field { margin-bottom: 14px; }
+  .field > label, .field > .label { display: block; font-weight: 600; margin-bottom: 6px; }
+  .levels { display: flex; gap: 6px; }
+  .levels button { flex: 1; }
+  .levels button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+  input[type=number], textarea { font: inherit; width: 100%; padding: 7px 9px; border-radius: 8px;
+                                 border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  textarea { min-height: 60px; resize: vertical; }
+
+  .feature { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .feature:last-child { border-bottom: 0; }
+  .feature label { flex: 1; cursor: pointer; }
+  .feature input[type=checkbox] { width: 16px; height: 16px; }
+  .feature select { font: inherit; padding: 2px 4px; border-radius: 6px; background: var(--panel); color: var(--ink);
+                    border: 1px solid var(--line); }
+  .l4 { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 99px;
+        background: var(--accent-soft); color: var(--accent); }
+  .implied { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--bg); }
+  .implied.differs { background: var(--bad-soft); }
+  .status { margin-left: 10px; color: var(--ink-2); }
+  .status.error { color: var(--bad); }
+  .empty { padding: 40px; color: var(--ink-2); text-align: center; }
+
+  @media (max-width: 1000px) {
+    .layout { grid-template-columns: 1fr; height: auto; }
+    aside { max-height: 220px; }
+    .form { border-left: 0; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Spin Labeler</h1>
+  <span class="summary" id="summary"></span>
+</header>
+<div class="layout">
+  <aside id="list"></aside>
+  <main class="viewer" id="viewer"><div class="empty">Loading…</div></main>
+  <section class="form" id="form"></section>
+</div>
+
+<script>
+const LEVEL_NAMES = ["Base", "Level 1", "Level 2", "Level 3", "Level 4"];
+const short = (l) => l == null ? "—" : (l === 0 ? "B" : "L" + l);
+
+let features = [];
+let spins = [];
+let current = null;   // the spin being edited
+let draft = null;     // unsaved edits for it
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { const body = await res.json(); msg = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail); } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+// Level from the checked features: count them (capped at 4); Level 4 also
+// needs at least one Level-4-qualifying feature.
+function impliedLevel(chosen) {
+  let total = 0, qualifying = false;
+  for (const f of features) {
+    const n = Math.min(chosen[f.code] || 0, f.max_per_spin);
+    total += n;
+    if (n > 0 && f.qualifies_for_level_4) qualifying = true;
+  }
+  let level = Math.min(total, 4);
+  if (level === 4 && !qualifying) level = 3;
+  return { level, total, qualifying };
+}
+
+function renderSummary() {
+  const labeled = spins.filter(s => s.true_level != null);
+  const both = labeled.filter(s => s.predicted_level != null);
+  const correct = both.filter(s => s.predicted_level === s.true_level).length;
+  let text = `${spins.length} spins · ${labeled.length} labeled`;
+  text += both.length ? ` · ${correct}/${both.length} predictions correct` : " · no predictions yet";
+  document.getElementById("summary").textContent = text;
+}
+
+function renderList() {
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  for (const s of spins) {
+    const btn = document.createElement("button");
+    btn.className = "spin-item" + (current && s.id === current.id ? " active" : "");
+    let predClass = "";
+    if (s.true_level != null && s.predicted_level != null)
+      predClass = s.true_level === s.predicted_level ? "match" : "miss";
+    btn.innerHTML = `
+      <div class="title">Spin ${s.id} · ${s.spin_type}</div>
+      <div class="file"></div>
+      <div class="chips">
+        <span class="chip">True ${short(s.true_level)}</span>
+        <span class="chip ${predClass}">Pred ${short(s.predicted_level)}</span>
+      </div>`;
+    btn.querySelector(".file").textContent = s.file_url.split("/").pop();
+    btn.onclick = () => select(s.id);
+    list.appendChild(btn);
+  }
+}
+
+function select(id) {
+  current = spins.find(s => s.id === id);
+  draft = {
+    start_frame: current.start_frame,
+    end_frame: current.end_frame,
+    true_level: current.true_level,
+    true_revolutions: current.true_revolutions,
+    notes: current.notes || "",
+    features: { ...current.features },
+  };
+  try { localStorage.setItem("spin-labeler:last", id); } catch {}
+  renderList();
+  renderViewer();
+  renderForm();
+}
+
+// ---------- video + frame stepping ----------
+
+function renderViewer() {
+  const s = current;
+  const viewer = document.getElementById("viewer");
+  viewer.innerHTML = `
+    <video id="video" src="/video/${s.id}" preload="auto" playsinline></video>
+    <div class="controls">
+      <button class="btn" data-step="-10" title="Shift + ←">−10</button>
+      <button class="btn" data-step="-1" title="←">−1</button>
+      <button class="btn" id="play" title="Space">Play</button>
+      <button class="btn" data-step="1" title="→">+1</button>
+      <button class="btn" data-step="10" title="Shift + →">+10</button>
+      <span class="frame-readout">Frame <strong id="frame">0</strong> / ${s.n_frames - 1}</span>
+    </div>
+    <div class="window-row">
+      Spin window: frames <strong id="win">${draft.start_frame}–${draft.end_frame}</strong>
+      <button class="btn" id="set-start">Set start here</button>
+      <button class="btn" id="set-end">Set end here</button>
+      <button class="btn" id="go-start">Go to start</button>
+      <button class="btn" id="go-end">Go to end</button>
+    </div>
+    <div class="hint">← → step one frame · Shift for 10 · Space plays/pauses · the frame number is also drawn on the video</div>`;
+
+  const video = document.getElementById("video");
+  const fps = s.fps;
+  const last = s.n_frames - 1;
+  const frameAt = (t) => Math.min(last, Math.max(0, Math.floor(t * fps + 0.01)));
+  // Seek to the middle of a frame so rounding never lands on its neighbor.
+  const goTo = (n) => { video.pause(); video.currentTime = (Math.min(last, Math.max(0, n)) + 0.5) / fps; };
+  const show = (t) => { document.getElementById("frame").textContent = frameAt(t); };
+
+  video.addEventListener("seeked", () => show(video.currentTime));
+  video.addEventListener("loadedmetadata", () => goTo(draft.start_frame));
+  video.addEventListener("play", () => document.getElementById("play").textContent = "Pause");
+  video.addEventListener("pause", () => document.getElementById("play").textContent = "Play");
+  if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) {
+    const tick = (_, meta) => { show(meta.mediaTime); video.requestVideoFrameCallback(tick); };
+    video.requestVideoFrameCallback(tick);
+  } else {
+    video.addEventListener("timeupdate", () => show(video.currentTime));
+  }
+
+  viewer.querySelectorAll("[data-step]").forEach(b =>
+    b.onclick = () => goTo(frameAt(video.currentTime) + Number(b.dataset.step)));
+  document.getElementById("play").onclick = () => video.paused ? video.play() : video.pause();
+  const updateWindow = () => {
+    document.getElementById("win").textContent = `${draft.start_frame}–${draft.end_frame}`;
+    renderForm(true);
+  };
+  document.getElementById("set-start").onclick = () => { draft.start_frame = frameAt(video.currentTime); updateWindow(); };
+  document.getElementById("set-end").onclick = () => { draft.end_frame = frameAt(video.currentTime); updateWindow(); };
+  document.getElementById("go-start").onclick = () => goTo(draft.start_frame);
+  document.getElementById("go-end").onclick = () => goTo(draft.end_frame);
+
+  viewer.stepVideo = (delta) => goTo(frameAt(video.currentTime) + delta);
+  viewer.togglePlay = () => video.paused ? video.play() : video.pause();
+}
+
+document.addEventListener("keydown", (e) => {
+  const tag = (e.target.tagName || "").toLowerCase();
+  if (["input", "textarea", "select"].includes(tag) || !current) return;
+  const viewer = document.getElementById("viewer");
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    e.preventDefault();
+    viewer.stepVideo((e.key === "ArrowRight" ? 1 : -1) * (e.shiftKey ? 10 : 1));
+  } else if (e.key === " ") {
+    e.preventDefault();
+    viewer.togglePlay();
+  }
+});
+
+// ---------- label form + prediction ----------
+
+function renderForm(keepStatus) {
+  const s = current;
+  const form = document.getElementById("form");
+  const oldStatus = keepStatus ? form.querySelector(".status")?.outerHTML : "";
+
+  const pred = s.predicted_level;
+  const truth = draft.true_level;
+  let verdict = "";
+  if (pred != null && truth != null) {
+    verdict = pred === truth
+      ? `<div class="verdict match">✓ Prediction matches</div>`
+      : `<div class="verdict miss">✗ Off by ${Math.abs(pred - truth)} level${Math.abs(pred - truth) > 1 ? "s" : ""}</div>`;
+  }
+
+  const imp = impliedLevel(draft.features);
+  const differs = truth != null && imp.level !== truth;
+
+  form.innerHTML = `
+    <div class="card">
+      <h2>True vs predicted</h2>
+      <div class="compare">
+        <div><div class="label">Your level</div><div class="big">${truth == null ? "—" : LEVEL_NAMES[truth]}</div></div>
+        <div><div class="label">Predicted</div><div class="big">${pred == null ? "—" : LEVEL_NAMES[pred]}</div></div>
+      </div>
+      ${pred == null ? `<div class="hint" style="margin-top:8px">Not predicted yet. Predictions appear here once the level rules (Day 7) write to the predictions table.</div>` : ""}
+      ${verdict}
+      ${s.explanation ? `<pre class="explain"></pre>` : ""}
+    </div>
+
+    <div class="field">
+      <span class="label">True level</span>
+      <div class="levels">
+        ${LEVEL_NAMES.map((n, i) => `<button class="btn ${truth === i ? "on" : ""}" data-level="${i}">${i === 0 ? "Base" : i}</button>`).join("")}
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="revs">True revolutions <span class="hint">(within frames ${draft.start_frame}–${draft.end_frame})</span></label>
+      <input type="number" id="revs" min="0" step="0.5" value="${draft.true_revolutions ?? ""}">
+    </div>
+
+    <div class="field">
+      <span class="label">Features present <span class="l4">L4</span> <span class="hint">= qualifies for Level 4</span></span>
+      <div id="features"></div>
+      <div class="implied ${differs ? "differs" : ""}">
+        Your checked features add up to <strong>${LEVEL_NAMES[imp.level]}</strong>
+        (${imp.total} feature${imp.total === 1 ? "" : "s"}${imp.total >= 4 && !imp.qualifying ? ", no Level 4 qualifier" : ""}).
+        ${differs ? `<br>That differs from the true level you picked. Fine if a feature wasn't valid, but worth a second look.` : ""}
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="notes">Notes</label>
+      <textarea id="notes" placeholder="e.g. skeleton jumps to another skater at frame 140"></textarea>
+    </div>
+
+    <button class="btn primary" id="save">Save label</button>
+    ${oldStatus || `<span class="status"></span>`}
+    ${truth != null ? `<div class="hint" style="margin-top:10px">To remove this label, click the selected level again, then save.</div>` : ""}`;
+
+  if (s.explanation) form.querySelector(".explain").textContent = JSON.stringify(s.explanation, null, 2);
+  document.getElementById("notes").value = draft.notes;
+
+  const list = document.getElementById("features");
+  for (const f of features) {
+    const row = document.createElement("div");
+    row.className = "feature";
+    const id = "f-" + f.code;
+    const n = draft.features[f.code] || 0;
+    let input;
+    if (f.max_per_spin > 1) {
+      input = document.createElement("select");
+      for (let i = 0; i <= f.max_per_spin; i++) input.add(new Option(String(i), i, false, i === n));
+      input.onchange = () => { draft.features[f.code] = Number(input.value); renderForm(true); };
+    } else {
+      input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = n > 0;
+      input.onchange = () => { draft.features[f.code] = input.checked ? 1 : 0; renderForm(true); };
+    }
+    input.id = id;
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = f.name;
+    row.append(input, label);
+    if (f.qualifies_for_level_4) {
+      const tag = document.createElement("span");
+      tag.className = "l4"; tag.textContent = "L4";
+      row.append(tag);
+    }
+    list.appendChild(row);
+  }
+
+  form.querySelectorAll("[data-level]").forEach(b => b.onclick = () => {
+    const level = Number(b.dataset.level);
+    draft.true_level = draft.true_level === level ? null : level;
+    renderForm(true);
+  });
+  document.getElementById("revs").oninput = (e) =>
+    draft.true_revolutions = e.target.value === "" ? null : Number(e.target.value);
+  document.getElementById("notes").oninput = (e) => draft.notes = e.target.value;
+  document.getElementById("save").onclick = save;
+}
+
+async function save() {
+  const btn = document.getElementById("save");
+  const status = document.querySelector("#form .status");
+  btn.disabled = true;
+  status.className = "status";
+  status.textContent = "Saving…";
+  try {
+    await api(`/api/spins/${current.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    });
+    const id = current.id;
+    spins = await api("/api/spins");
+    current = spins.find(s => s.id === id);
+    renderSummary();
+    renderList();
+    renderForm();
+    const done = document.querySelector("#form .status");
+    done.textContent = "Saved ✓";
+  } catch (err) {
+    status.className = "status error";
+    status.textContent = "Not saved: " + err.message;
+  } finally {
+    const b = document.getElementById("save");
+    if (b) b.disabled = false;
+  }
+}
+
+(async function init() {
+  try {
+    [features, spins] = await Promise.all([api("/api/features"), api("/api/spins")]);
+  } catch (err) {
+    document.getElementById("viewer").innerHTML = `<div class="empty">Couldn't reach the database: ${err.message}</div>`;
+    return;
+  }
+  renderSummary();
+  if (!spins.length) {
+    document.getElementById("viewer").innerHTML =
+      `<div class="empty">No spins loaded yet. Run extract_pose.py and load_pose.py on a clip first.</div>`;
+    return;
+  }
+  let last = null;
+  try { last = Number(localStorage.getItem("spin-labeler:last")); } catch {}
+  select(spins.some(s => s.id === last) ? last : spins[0].id);
+})();
+</script>
+</body>
+</html>

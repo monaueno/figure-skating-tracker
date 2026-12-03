@@ -1,0 +1,7 @@
+fastapi==0.165.0
+matplotlib==3.11.2
+mediapipe==1.2.3
+psycopg==3.3.9
+psycopg-binary==3.3.9
+python-dotenv==1.2.4
+uvicorn==0.55.0
