@@ -56,6 +56,10 @@ erDiagram
     int width
     int height
     text clip_quality "nullable"
+    int crop_x "crop box, all four or none"
+    int crop_y
+    int crop_w
+    int crop_h
     timestamptz recorded_at
     timestamptz uploaded_at
   }
@@ -155,6 +159,7 @@ erDiagram
 - `level_rules` is a lookup table, versioned through `rule_versions`, so rules can change without redeploying code. Both `level_rules` and `predictions` reference `rule_versions`, so a prediction can't cite a rule set that doesn't exist.
 - Skaters are optional: a video can be analyzed without saying whose it is (`videos.skater_id` is nullable). Requiring them again is one migration once every video has a skater.
 - Clip quality has two parts: `videos.clip_quality` is the coach's rating (good, poor, unusable; empty = not reviewed), and the `spin_quality` view measures each spin from its keypoints (share of frames with a pose, skater size, skeleton jumps between frames, jitter) using `LAG` window functions. Unusable clips are kept but left out of accuracy. The view uses `security_invoker` so it obeys row level security.
+- `videos.crop_*` is an optional box (pixels) that pose estimation ran inside. MediaPipe shrinks the whole frame to about 256 px before finding people, so a skater filmed from far away is easily missed or confused with others; cropping to where the skater spins fixed this on test footage (pose found in 30% of frames uncropped, 98% cropped). Keypoints are still stored as fractions of the full frame, so cropped and uncropped clips are comparable, and reprocessing with a crop replaces only `keypoints`, keeping frames, windows and labels.
 - Deleting a skater or video cascades to everything derived from it.
 - Row Level Security is enabled on every table with no policies, so Supabase's public Data API can't read or write them. The backend connects as `postgres`, which bypasses RLS.
 - Videos are stored in object storage. The database holds only the URL.

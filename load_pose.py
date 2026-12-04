@@ -135,6 +135,45 @@ def load(out_dir, spin_type, start, end, video=None, replace=False, log=print):
     return {"video_id": video_id, "spin_id": spin_id, "frames": n_frames}
 
 
+def replace_keypoints(spin_id, out_dir, crop=None, log=print):
+    """Swap a loaded spin's keypoints for a fresh extraction (e.g. with a crop),
+    keeping its frames, window, labels and quality rating. Frame numbers don't
+    change when cropping, so everything that refers to frames stays valid."""
+    out_dir = Path(out_dir)
+    frames = read_csv(out_dir / "frames.csv")
+    keypoints = [r for r in read_csv(out_dir / "keypoints.csv") if r["joint"] in JOINTS]
+
+    load_dotenv(".env")
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn, conn.cursor() as cur:
+        cur.execute("select frame_no, id from frames where spin_id = %s", (spin_id,))
+        frame_ids = dict(cur.fetchall())
+        if len(frame_ids) != len(frames):
+            raise ValueError(
+                f"Spin {spin_id} has {len(frame_ids)} frames but the new extraction has {len(frames)}")
+
+        cur.execute(
+            "delete from keypoints where frame_id in (select id from frames where spin_id = %s)",
+            (spin_id,),
+        )
+        with cur.copy(
+            "copy keypoints (frame_id, joint, x, y, z, visibility) from stdin"
+        ) as copy:
+            for row in keypoints:
+                copy.write_row((
+                    frame_ids[int(row["frame_no"])], row["joint"],
+                    float(row["x"]), float(row["y"]), float(row["z"]),
+                    float(row["visibility"]),
+                ))
+        cx, cy, cw, ch = crop or (None, None, None, None)
+        cur.execute(
+            """update videos set crop_x = %s, crop_y = %s, crop_w = %s, crop_h = %s
+               where id = (select video_id from spins where id = %s)""",
+            (cx, cy, cw, ch, spin_id),
+        )
+    log(f"Spin {spin_id}: replaced keypoints with {len(keypoints)} new rows")
+    return len(keypoints)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out_dir", type=Path, help="folder written by extract_pose.py")

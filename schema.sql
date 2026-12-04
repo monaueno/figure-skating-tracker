@@ -27,8 +27,18 @@ create table videos (
     height      int    check (height > 0),
     -- Coach's rating of the footage. NULL = not reviewed yet.
     clip_quality text  check (clip_quality in ('good', 'poor', 'unusable')),
+    -- Optional crop box (pixels). Pose estimation ran on just this box; keypoints
+    -- are still fractions of the full frame. All four set together, or none.
+    crop_x      int    check (crop_x >= 0),
+    crop_y      int    check (crop_y >= 0),
+    crop_w      int    check (crop_w > 0),
+    crop_h      int    check (crop_h > 0),
     recorded_at timestamptz,
-    uploaded_at timestamptz not null default now()
+    uploaded_at timestamptz not null default now(),
+    constraint videos_crop_all_or_none check (
+        (crop_x is null) = (crop_y is null)
+        and (crop_y is null) = (crop_w is null)
+        and (crop_w is null) = (crop_h is null))
 );
 
 -- Postgres does not index foreign keys automatically.
@@ -197,14 +207,17 @@ insert into level_features (code, name, display_order, max_per_spin, qualifies_f
 --   skater_size      median height (or width, if larger) of the skeleton, as a
 --                    fraction of frame height. Small skaters give noisy joints.
 --   skeleton_jumps   frames where the hip midpoint moved more than half a torso
---                    length in one frame: usually the skeleton switching people
+--                    length in one frame: usually the skeleton switching people.
+--                    Torso length is the spin's median, since folded positions
+--                    shrink it on screen.
 --   jitter           median frame-to-frame change in hip velocity, in torso
 --                    lengths. Smooth motion is near 0; blur and noise raise it.
 -- security_invoker makes the view obey the tables' row level security, so
 -- Supabase's public API can't read keypoints through it.
 create view spin_quality with (security_invoker = true) as
 with win as (
-    select s.id as spin_id, f.id as frame_id, f.frame_no, v.width, v.height
+    select s.id as spin_id, f.id as frame_id, f.frame_no, v.width, v.height,
+           coalesce(v.crop_h, v.height) as analyzed_height
     from spins s
     join videos v on v.id = s.video_id
     join frames f on f.spin_id = s.id
@@ -214,7 +227,7 @@ per_frame as (
     select w.spin_id, w.frame_no,
            count(k.id) > 0 as pose_found,
            greatest((max(k.x) - min(k.x)) * w.width, (max(k.y) - min(k.y)) * w.height)
-               / w.height as size,
+               / w.analyzed_height as size,
            avg(k.x) filter (where k.joint in ('left_hip', 'right_hip')) * w.width  as hip_x,
            avg(k.y) filter (where k.joint in ('left_hip', 'right_hip')) * w.height as hip_y,
            sqrt(power((avg(k.x) filter (where k.joint in ('left_shoulder', 'right_shoulder'))
@@ -224,7 +237,7 @@ per_frame as (
                as torso
     from win w
     left join keypoints k on k.frame_id = w.frame_id
-    group by w.spin_id, w.frame_no, w.width, w.height
+    group by w.spin_id, w.frame_no, w.width, w.height, w.analyzed_height
 ),
 velocity as (
     select *,
@@ -233,13 +246,23 @@ velocity as (
     from per_frame
     window w as (partition by spin_id order by frame_no)
 ),
+-- Measure movement against the skater's typical torso length for the whole
+-- spin, not each frame's: in folded positions the torso looks tiny on screen,
+-- which made small wobbles count as jumps.
+scale as (
+    select spin_id, percentile_cont(0.5) within group (order by torso) as torso
+    from per_frame
+    where torso > 0
+    group by spin_id
+),
 motion as (
-    select *,
-           sqrt(power(vx, 2) + power(vy, 2)) / nullif(torso, 0) as step,
+    select v.*,
+           sqrt(power(vx, 2) + power(vy, 2)) / nullif(sc.torso, 0) as step,
            sqrt(power(vx - lag(vx) over w, 2) + power(vy - lag(vy) over w, 2))
-               / nullif(torso, 0) as jerk
-    from velocity
-    window w as (partition by spin_id order by frame_no)
+               / nullif(sc.torso, 0) as jerk
+    from velocity v
+    join scale sc using (spin_id)
+    window w as (partition by v.spin_id order by v.frame_no)
 )
 select spin_id,
        count(*)                                                    as frames_in_window,

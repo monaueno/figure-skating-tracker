@@ -9,6 +9,7 @@ Then open http://127.0.0.1:8000. It only listens on your own machine.
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Literal
 
@@ -20,7 +21,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 from extract_pose import extract
-from load_pose import SPIN_TYPES, load
+from load_pose import SPIN_TYPES, load, replace_keypoints
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
@@ -71,7 +72,8 @@ def spins():
         return conn.execute(
             """
             select s.id, s.spin_type, s.start_frame, s.end_frame,
-                   v.id as video_id, v.file_url, v.fps, v.clip_quality,
+                   v.id as video_id, v.file_url, v.fps, v.clip_quality, v.width, v.height,
+                   v.crop_x, v.crop_y, v.crop_w, v.crop_h,
                    q.pose_found_rate, q.skater_size, q.skeleton_jumps, q.jitter,
                    (select count(*) from frames f where f.spin_id = s.id) as n_frames,
                    cl.true_level, cl.true_revolutions, cl.notes, cl.labeled_at,
@@ -268,3 +270,85 @@ def process_folder_file(item: FolderFile):
         raise HTTPException(400, f"{item.file} isn't an unprocessed video in videos/.")
     # This is the user's own file: keep it even if processing fails.
     return process_video(Path("videos") / item.file, item.spin_type, keep_video_on_error=True)
+
+
+@app.get("/preview/{name}")
+def preview(name: str):
+    """A small H.264 copy of a waiting clip, so it plays in any browser (phone clips
+    are often 10-bit HDR HEVC). Made on first request and cached in output/previews/."""
+    if name not in unprocessed_files():
+        raise HTTPException(404, f"{name} isn't a waiting video in videos/.")
+    source = ROOT / "videos" / name
+    cached = ROOT / "output" / "previews" / (Path(name).stem + ".mp4")
+    if not cached.exists() or cached.stat().st_mtime < source.stat().st_mtime:
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cached.with_suffix(".tmp.mp4")
+        done = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", str(source), "-an",
+             "-vf", "scale=-2:'min(720,ih)'", "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)],
+            capture_output=True, text=True,
+        )
+        if done.returncode != 0:
+            tmp.unlink(missing_ok=True)
+            raise HTTPException(500, f"Couldn't make a preview: {done.stderr.strip()[:200]}")
+        tmp.replace(cached)
+    return FileResponse(cached, media_type="video/mp4")
+
+
+class Crop(BaseModel):
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    w: int = Field(ge=32)
+    h: int = Field(ge=32)
+
+
+class CropIn(BaseModel):
+    crop: Crop | None  # None removes the crop
+
+
+@app.put("/api/spins/{spin_id}/crop")
+def reprocess_with_crop(spin_id: int, body: CropIn):
+    """Re-run pose estimation inside a crop box and replace this spin's keypoints.
+    The window, labels and quality rating are kept: cropping doesn't change frames."""
+    with connect() as conn:
+        row = conn.execute(
+            """select v.file_url, v.width, v.height
+               from spins s join videos v on v.id = s.video_id where s.id = %s""",
+            (spin_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Spin not found.")
+    crop = None
+    if body.crop:
+        c = body.crop
+        if c.x + c.w > row["width"] or c.y + c.h > row["height"]:
+            raise HTTPException(400, f"The box goes outside the {row['width']}x{row['height']} frame.")
+        crop = (c.x, c.y, c.w, c.h)
+
+    video = ROOT / row["file_url"]
+    final_dir = ROOT / "output" / video.stem
+    tmp_root = ROOT / "output" / "_reprocess"
+    shutil.rmtree(tmp_root, ignore_errors=True)
+    try:
+        # Extract into a scratch folder first, so a failure leaves the spin untouched.
+        result = extract(video, ROOT / "models" / "pose_landmarker_heavy.task", tmp_root,
+                         crop=crop, log=lambda *_: None)
+        replace_keypoints(spin_id, tmp_root / video.stem, crop, log=lambda *_: None)
+    except ValueError as e:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        raise HTTPException(500, f"Reprocessing failed: {e}")
+
+    # The database now matches the new extraction; swap the files in to match.
+    old_dir = final_dir.with_name(final_dir.name + "._old")
+    shutil.rmtree(old_dir, ignore_errors=True)
+    if final_dir.exists():
+        final_dir.rename(old_dir)
+    (tmp_root / video.stem).rename(final_dir)
+    shutil.rmtree(old_dir, ignore_errors=True)
+    shutil.rmtree(tmp_root, ignore_errors=True)
+
+    return {"frames": result["frames"], "frames_without_pose": len(result["missing"])}

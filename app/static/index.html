@@ -110,6 +110,14 @@
   .queue-actions .btn { flex: 1; }
   .window-warning { color: var(--bad); font-weight: 600; }
   .unsaved { color: var(--bad); font-size: 12px; font-weight: 600; }
+  .video-wrap { position: relative; line-height: 0; }
+  .crop-layer { position: absolute; inset: 0; cursor: crosshair; display: none; }
+  .crop-layer.on { display: block; background: rgba(0, 0, 0, .25); }
+  .crop-box { position: absolute; border: 2px solid #ffdc00; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .35);
+              display: none; pointer-events: none; }
+  .crop-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center;
+              color: var(--ink-2); }
+  .crop-row .status.error { color: var(--bad); }
   .metrics { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font-size: 13px; }
   .metrics .value { font-variant-numeric: tabular-nums; text-align: right; }
   .metrics .warn { color: var(--bad); font-weight: 600; }
@@ -171,6 +179,7 @@ let features = [];
 let spins = [];
 let current = null;   // the spin being edited
 let draft = null;     // edits for it
+const videoVersion = {};  // spin id -> cache-buster, bumped after reprocessing
 const drafts = {};    // spin id -> unsaved edits, so switching spins never loses work
 
 async function api(path, options) {
@@ -263,7 +272,11 @@ function renderViewer() {
   const s = current;
   const viewer = document.getElementById("viewer");
   viewer.innerHTML = `
-    <video id="video" src="/video/${s.id}" preload="auto" playsinline></video>
+    <div class="video-wrap">
+      <video id="video" src="/video/${s.id}${videoVersion[s.id] ? "?v=" + videoVersion[s.id] : ""}" preload="auto" playsinline></video>
+      <div class="crop-layer" id="crop-layer"></div>
+      <div class="crop-box" id="crop-box"></div>
+    </div>
     <div class="controls">
       <button class="btn" data-step="-10" title="Shift + ←">−10</button>
       <button class="btn" data-step="-1" title="←">−1</button>
@@ -279,6 +292,10 @@ function renderViewer() {
       <button class="btn" id="set-end">Set end here</button>
       <button class="btn" id="go-start">Go to start</button>
       <button class="btn" id="go-end">Go to end</button>
+    </div>
+    <div class="crop-row" id="crop-row">
+      <span id="crop-info">${s.crop_w ? `Cropped to ${s.crop_w}×${s.crop_h} at (${s.crop_x}, ${s.crop_y})` : "Not cropped"}</span>
+      <button class="btn" id="crop-start">${s.crop_w ? "Change crop" : "Crop…"}</button>
     </div>
     <div class="hint">← → step one frame · Shift for 10 · Space plays/pauses · the frame number is also drawn on the video</div>`;
 
@@ -317,13 +334,112 @@ function renderViewer() {
   document.getElementById("go-start").onclick = () => goTo(draft.start_frame);
   document.getElementById("go-end").onclick = () => goTo(draft.end_frame);
 
+  setupCrop(video);
+
   viewer.stepVideo = (delta) => goTo(frameAt(video.currentTime) + delta);
   viewer.togglePlay = () => video.paused ? video.play() : video.pause();
 }
 
+// ---------- crop box ----------
+
+function setupCrop(video) {
+  const s = current;
+  const layer = document.getElementById("crop-layer");
+  const box = document.getElementById("crop-box");
+  const row = document.getElementById("crop-row");
+  let crop = s.crop_w ? { x: s.crop_x, y: s.crop_y, w: s.crop_w, h: s.crop_h } : null;
+
+  // Video pixels <-> on-screen pixels. The element keeps the video's aspect ratio.
+  const scale = () => (video.videoWidth || s.width) / video.getBoundingClientRect().width;
+  const fullW = () => video.videoWidth || s.width;
+  const fullH = () => video.videoHeight || s.height;
+
+  function drawBox() {
+    if (!crop) { box.style.display = "none"; return; }
+    const k = scale();
+    Object.assign(box.style, { display: "block", left: crop.x / k + "px", top: crop.y / k + "px",
+                               width: crop.w / k + "px", height: crop.h / k + "px" });
+  }
+
+  function cropMode() {
+    video.pause();
+    layer.classList.add("on");
+    drawBox();
+    row.innerHTML = `
+      <span>Drag a box around where the skater spins. Leave room for extended legs and arms.</span>
+      <button class="btn primary" id="crop-apply" ${crop ? "" : "disabled"}>Reprocess with this box</button>
+      ${s.crop_w ? `<button class="btn" id="crop-remove">Remove crop</button>` : ""}
+      <button class="btn" id="crop-cancel">Cancel</button>
+      <span class="status" id="crop-status"></span>`;
+    document.getElementById("crop-apply").onclick = () => reprocess(crop);
+    document.getElementById("crop-cancel").onclick = () => renderViewer();
+    const rm = document.getElementById("crop-remove");
+    if (rm) rm.onclick = () => reprocess(null);
+  }
+
+  let start = null;
+  layer.onpointerdown = (e) => {
+    const r = layer.getBoundingClientRect(), k = scale();
+    start = { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k };
+    layer.setPointerCapture(e.pointerId);
+  };
+  layer.onpointermove = (e) => {
+    if (!start) return;
+    const r = layer.getBoundingClientRect(), k = scale();
+    const x = Math.min(Math.max((e.clientX - r.left) * k, 0), fullW());
+    const y = Math.min(Math.max((e.clientY - r.top) * k, 0), fullH());
+    crop = { x: Math.round(Math.min(start.x, x)), y: Math.round(Math.min(start.y, y)),
+             w: Math.round(Math.abs(x - start.x)), h: Math.round(Math.abs(y - start.y)) };
+    drawBox();
+  };
+  layer.onpointerup = () => {
+    start = null;
+    if (crop && (crop.w < 32 || crop.h < 32)) crop = null;  // a click, not a drag
+    drawBox();
+    const apply = document.getElementById("crop-apply");
+    if (apply) apply.disabled = !crop;
+  };
+
+  async function reprocess(box) {
+    const status = document.getElementById("crop-status");
+    row.querySelectorAll("button").forEach(b => b.disabled = true);
+    layer.classList.remove("on");
+    let secs = 0;
+    status.className = "status";
+    status.textContent = "Reprocessing… 0s";
+    const timer = setInterval(() => status.textContent = `Reprocessing… ${++secs}s`, 1000);
+    try {
+      const res = await api(`/api/spins/${s.id}/crop`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ crop: box }),
+      });
+      const id = s.id;
+      videoVersion[id] = Date.now();
+      spins = await api("/api/spins");
+      current = spins.find(x => x.id === id);  // unsaved label edits stay in drafts
+      renderSummary();
+      renderList();
+      renderViewer();
+      renderForm(true);
+      document.getElementById("crop-info").textContent +=
+        ` · pose found in ${res.frames - res.frames_without_pose} of ${res.frames} frames`;
+    } catch (err) {
+      status.className = "status error";
+      status.textContent = "✗ " + err.message;
+      row.querySelectorAll("button").forEach(b => b.disabled = false);
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  document.getElementById("crop-start").onclick = cropMode;
+  window.onresize = drawBox;  // one handler, replaced each time a spin is shown
+}
+
 document.addEventListener("keydown", (e) => {
   const tag = (e.target.tagName || "").toLowerCase();
-  if (["input", "textarea", "select"].includes(tag) || !current) return;
+  if (["input", "textarea", "select"].includes(tag) || !current || !document.getElementById("frame")) return;
   const viewer = document.getElementById("viewer");
   if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
     e.preventDefault();
@@ -546,6 +662,14 @@ function renderQueue() {
     name.className = "name";
     name.textContent = item.name;
     row.append(name);
+    if (item.fromFolder && item.status === "waiting") {
+      const pv = document.createElement("button");
+      pv.className = "btn";
+      pv.style.cssText = "margin-top:4px; padding:3px 9px; font-size:12px";
+      pv.textContent = "▶ Preview";
+      pv.onclick = () => showPreview(item.name);
+      row.append(pv);
+    }
 
     if (item.status === "waiting") {
       const sel = document.createElement("select");
@@ -593,6 +717,24 @@ function renderQueue() {
     hint.textContent = "File names are stored in the database, so don't use skaters' names.";
     el.append(hint);
   }
+}
+
+function showPreview(name) {
+  current = null;
+  renderList();
+  document.getElementById("form").innerHTML =
+    `<div class="hint">Previewing a clip that isn't processed yet. Choose its spin type in the sidebar, then process it to label it.</div>`;
+  const viewer = document.getElementById("viewer");
+  viewer.innerHTML = `
+    <div><strong></strong> <span class="hint">preview · not processed yet</span></div>
+    <video controls autoplay muted playsinline></video>
+    <div class="hint" id="pv-status">Preparing preview… (a few seconds the first time)</div>`;
+  viewer.querySelector("strong").textContent = name;
+  const video = viewer.querySelector("video");
+  video.oncanplay = () => document.getElementById("pv-status").textContent = "";
+  video.onerror = () => document.getElementById("pv-status").textContent =
+    "Couldn't load the preview. Try opening the file in QuickTime instead.";
+  video.src = "/preview/" + encodeURIComponent(name);
 }
 
 async function processQueue() {

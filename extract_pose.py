@@ -2,6 +2,11 @@
 
 Usage:
     .venv/bin/python extract_pose.py videos/my_spin.mp4
+    .venv/bin/python extract_pose.py videos/my_spin.mp4 --crop 216,370,540,540
+
+--crop x,y,width,height (pixels) runs the model on just that box, which helps a
+lot when the skater is small in the frame. Joint positions are still saved as
+fractions of the full frame, so cropped and uncropped clips can be compared.
 
 Writes to output/<video name>/:
     keypoints.csv   one row per joint per frame (all 33 MediaPipe landmarks)
@@ -11,6 +16,7 @@ Writes to output/<video name>/:
 
 import argparse
 import csv
+from collections import namedtuple
 from pathlib import Path
 
 import cv2
@@ -28,6 +34,10 @@ CONNECTIONS = vision.PoseLandmarksConnections.POSE_LANDMARKS
 LEFT_COLOR = (255, 128, 0)    # blue
 RIGHT_COLOR = (0, 128, 255)   # orange
 CENTER_COLOR = (200, 200, 200)
+CROP_COLOR = (0, 220, 255)    # yellow
+
+# A landmark in full-frame coordinates (x, y as fractions of the full frame).
+Landmark = namedtuple("Landmark", "x y z visibility presence")
 
 
 def side_color(joint_name):
@@ -55,10 +65,26 @@ def draw_pose(image, landmarks, frame_no):
     cv2.putText(image, label, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 
 
-def extract(video, model=DEFAULT_MODEL, out_root=Path("output"), log=print):
+def to_full_frame(landmarks, crop, width, height):
+    """Convert MediaPipe landmarks (fractions of the crop) to fractions of the full frame."""
+    cx, cy, cw, ch = crop or (0, 0, width, height)
+    return [
+        Landmark(
+            x=(cx + lm.x * cw) / width,
+            y=(cy + lm.y * ch) / height,
+            z=lm.z * cw / width,  # z is on the same scale as x
+            visibility=lm.visibility,
+            presence=lm.presence,
+        )
+        for lm in landmarks
+    ]
+
+
+def extract(video, model=DEFAULT_MODEL, out_root=Path("output"), crop=None, log=print):
     """Run pose estimation on one video. Returns the output folder and frame counts.
 
-    Raises ValueError if the file can't be read as a video.
+    crop: optional (x, y, width, height) in pixels; only that box is analyzed.
+    Raises ValueError if the file can't be read or the crop doesn't fit.
     """
     video = Path(video)
     cap = cv2.VideoCapture(str(video))
@@ -72,6 +98,13 @@ def extract(video, model=DEFAULT_MODEL, out_root=Path("output"), log=print):
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     log(f"{video}: {total} frames, {fps:.2f} fps, {width}x{height}")
+    if crop:
+        cx, cy, cw, ch = (int(v) for v in crop)
+        if cx < 0 or cy < 0 or cw < 32 or ch < 32 or cx + cw > width or cy + ch > height:
+            cap.release()
+            raise ValueError(f"Crop {crop} doesn't fit inside the {width}x{height} frame")
+        crop = (cx, cy, cw, ch)
+        log(f"Cropping to {cw}x{ch} at ({cx}, {cy})")
 
     options = vision.PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(model)),
@@ -111,15 +144,19 @@ def extract(video, model=DEFAULT_MODEL, out_root=Path("output"), log=print):
             last_ts = ts
 
             # OpenCV reads BGR; MediaPipe expects RGB.
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            region = frame[crop[1]:crop[1] + crop[3], crop[0]:crop[0] + crop[2]] if crop else frame
+            rgb = cv2.cvtColor(region, cv2.COLOR_BGR2RGB)
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             result = landmarker.detect_for_video(image, ts)
 
             found = bool(result.pose_landmarks)
             fr_csv.writerow([frame_no, ts, found])
 
+            if crop:
+                cv2.rectangle(frame, crop[:2], (crop[0] + crop[2], crop[1] + crop[3]), CROP_COLOR, 2)
+
             if found:
-                landmarks = result.pose_landmarks[0]
+                landmarks = to_full_frame(result.pose_landmarks[0], crop, width, height)
                 for name, lm in zip(JOINT_NAMES, landmarks):
                     kp_csv.writerow([
                         frame_no, ts, name,
@@ -155,9 +192,11 @@ def main():
     parser.add_argument("video", type=Path)
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     parser.add_argument("--out", type=Path, default=Path("output"))
+    parser.add_argument("--crop", help="x,y,width,height in pixels")
     args = parser.parse_args()
+    crop = tuple(int(v) for v in args.crop.split(",")) if args.crop else None
     try:
-        extract(args.video, args.model, args.out)
+        extract(args.video, args.model, args.out, crop=crop)
     except ValueError as e:
         raise SystemExit(str(e))
 
