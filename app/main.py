@@ -40,6 +40,8 @@ def connect():
 
 class LabelIn(BaseModel):
     spin_type: Literal[tuple(SPIN_TYPES)] | None = None
+    # The coach's rating of the footage; None = not reviewed yet.
+    clip_quality: Literal["good", "poor", "unusable"] | None = None
     start_frame: int = Field(ge=0)
     end_frame: int = Field(ge=0)
     true_level: int | None = Field(default=None, ge=0, le=4)
@@ -69,13 +71,15 @@ def spins():
         return conn.execute(
             """
             select s.id, s.spin_type, s.start_frame, s.end_frame,
-                   v.id as video_id, v.file_url, v.fps,
+                   v.id as video_id, v.file_url, v.fps, v.clip_quality,
+                   q.pose_found_rate, q.skater_size, q.skeleton_jumps, q.jitter,
                    (select count(*) from frames f where f.spin_id = s.id) as n_frames,
                    cl.true_level, cl.true_revolutions, cl.notes, cl.labeled_at,
                    coalesce(lf.features, '{}'::json) as features,
                    p.predicted_level, p.explanation, p.model_version, p.rule_version
             from spins s
             join videos v on v.id = s.video_id
+            left join spin_quality q on q.spin_id = s.id
             left join coach_labels cl on cl.spin_id = s.id
             left join lateral (
                 select json_object_agg(feature_code, count) as features
@@ -123,6 +127,11 @@ def save_label(spin_id: int, label: LabelIn):
                                     spin_type = coalesce(%s, spin_type)
                    where id = %s""",
                 (label.start_frame, label.end_frame, label.spin_type, spin_id),
+            )
+            conn.execute(
+                """update videos set clip_quality = %s
+                   where id = (select video_id from spins where id = %s)""",
+                (label.clip_quality, spin_id),
             )
             if label.true_level is None:
                 # No level means no label; feature labels go with it (cascade).

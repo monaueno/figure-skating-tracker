@@ -53,6 +53,9 @@ erDiagram
     bigint skater_id FK "nullable"
     text file_url "UNIQUE"
     real fps
+    int width
+    int height
+    text clip_quality "nullable"
     timestamptz recorded_at
     timestamptz uploaded_at
   }
@@ -151,6 +154,7 @@ erDiagram
 - `predictions` can have many rows per spin (one per model and rule version). `coach_labels` has at most one true level per spin.
 - `level_rules` is a lookup table, versioned through `rule_versions`, so rules can change without redeploying code. Both `level_rules` and `predictions` reference `rule_versions`, so a prediction can't cite a rule set that doesn't exist.
 - Skaters are optional: a video can be analyzed without saying whose it is (`videos.skater_id` is nullable). Requiring them again is one migration once every video has a skater.
+- Clip quality has two parts: `videos.clip_quality` is the coach's rating (good, poor, unusable; empty = not reviewed), and the `spin_quality` view measures each spin from its keypoints (share of frames with a pose, skater size, skeleton jumps between frames, jitter) using `LAG` window functions. Unusable clips are kept but left out of accuracy. The view uses `security_invoker` so it obeys row level security.
 - Deleting a skater or video cascades to everything derived from it.
 - Row Level Security is enabled on every table with no policies, so Supabase's public Data API can't read or write them. The backend connects as `postgres`, which bypasses RLS.
 - Videos are stored in object storage. The database holds only the URL.

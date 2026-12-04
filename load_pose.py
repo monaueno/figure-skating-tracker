@@ -57,6 +57,8 @@ def load(out_dir, spin_type, start, end, video=None, replace=False, log=print):
 
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     cap.release()
 
     frames = read_csv(out_dir / "frames.csv")
@@ -80,8 +82,9 @@ def load(out_dir, spin_type, start, end, video=None, replace=False, log=print):
 
         try:
             cur.execute(
-                "insert into videos (file_url, fps) values (%s, %s) returning id",
-                (str(video), fps),
+                """insert into videos (file_url, fps, width, height)
+                   values (%s, %s, %s, %s) returning id""",
+                (str(video), fps, width, height),
             )
         except psycopg.errors.UniqueViolation:
             raise ValueError(f"{video} is already loaded. Rerun with --replace to reload it.")

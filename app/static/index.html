@@ -110,6 +110,11 @@
   .queue-actions .btn { flex: 1; }
   .window-warning { color: var(--bad); font-weight: 600; }
   .unsaved { color: var(--bad); font-size: 12px; font-weight: 600; }
+  .metrics { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font-size: 13px; }
+  .metrics .value { font-variant-numeric: tabular-nums; text-align: right; }
+  .metrics .warn { color: var(--bad); font-weight: 600; }
+  .metrics .ok { color: var(--good); }
+  .chip.warn { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
   select.spin-type { font: inherit; width: 100%; padding: 6px 8px; border-radius: 8px;
                      background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
 
@@ -142,6 +147,24 @@
 <script>
 const LEVEL_NAMES = ["Base", "Level 1", "Level 2", "Level 3", "Level 4"];
 const SPIN_TYPES = ["upright", "layback", "camel", "sit", "combination"];
+const QUALITY_NAMES = { good: "Good", poor: "Poor", unusable: "Unusable" };
+
+// Rough thresholds, set from a clean clip (pose 100%, size 0.25, 0 jumps,
+// jitter 0.03). Adjust once you've seen more clips.
+function qualityChecks(s) {
+  if (s.pose_found_rate == null) return [];
+  const pct = (x) => Math.round(x * 100) + "%";
+  return [
+    { name: "Pose found", value: pct(s.pose_found_rate), warn: s.pose_found_rate < 0.95,
+      tip: "frames in the window where a person was detected" },
+    { name: "Skater size", value: pct(s.skater_size) + " of frame", warn: s.skater_size < 0.12,
+      tip: "small skaters give noisy joints" },
+    { name: "Skeleton jumps", value: String(s.skeleton_jumps), warn: s.skeleton_jumps > 0,
+      tip: "frames where the skeleton leapt, usually to another person" },
+    { name: "Jitter", value: s.jitter == null ? "—" : s.jitter.toFixed(2), warn: s.jitter > 0.10,
+      tip: "frame-to-frame shakiness; clean clips are around 0.03" },
+  ];
+}
 const short = (l) => l == null ? "—" : (l === 0 ? "B" : "L" + l);
 
 let features = [];
@@ -176,10 +199,13 @@ function impliedLevel(chosen) {
 
 function renderSummary() {
   const labeled = spins.filter(s => s.true_level != null);
-  const both = labeled.filter(s => s.predicted_level != null);
+  const unusable = spins.filter(s => s.clip_quality === "unusable").length;
+  const both = labeled.filter(s => s.predicted_level != null && s.clip_quality !== "unusable");
   const correct = both.filter(s => s.predicted_level === s.true_level).length;
   let text = `${spins.length} spins · ${labeled.length} labeled`;
-  text += both.length ? ` · ${correct}/${both.length} predictions correct` : " · no predictions yet";
+  if (unusable) text += ` · ${unusable} unusable`;
+  text += both.length ? ` · ${correct}/${both.length} predictions correct` + (unusable ? " (usable clips)" : "")
+                      : " · no predictions yet";
   document.getElementById("summary").textContent = text;
 }
 
@@ -198,6 +224,8 @@ function renderList() {
       <div class="chips">
         <span class="chip">True ${short(s.true_level)}</span>
         <span class="chip ${predClass}">Pred ${short(s.predicted_level)}</span>
+        ${s.clip_quality ? `<span class="chip ${s.clip_quality === "good" ? "" : "warn"}">${QUALITY_NAMES[s.clip_quality]}</span>`
+          : qualityChecks(s).some(c => c.warn) ? `<span class="chip warn">⚠ check</span>` : ""}
       </div>`;
     btn.querySelector(".file").textContent = s.file_url.split("/").pop();
     btn.onclick = () => select(s.id);
@@ -208,6 +236,7 @@ function renderList() {
 function freshDraft(current) {
   return {
     spin_type: current.spin_type,
+    clip_quality: current.clip_quality,
     start_frame: current.start_frame,
     end_frame: current.end_frame,
     true_level: current.true_level,
@@ -324,7 +353,22 @@ function renderForm(keepStatus) {
   const imp = impliedLevel(draft.features);
   const differs = truth != null && imp.level !== truth;
 
+  const checks = qualityChecks(s);
   form.innerHTML = `
+    <div class="card">
+      <h2>Clip quality</h2>
+      ${checks.length ? `<div class="metrics">
+        ${checks.map(c => `<span title="${c.tip}">${c.name}</span>
+          <span class="value ${c.warn ? "warn" : "ok"}" title="${c.tip}">${c.warn ? "⚠ " : "✓ "}${c.value}</span>`).join("")}
+      </div>
+      <div class="hint" style="margin:6px 0 10px">Measured within the saved window (frames ${s.start_frame}–${s.end_frame}). Hover a row for details.</div>`
+      : `<div class="hint" style="margin-bottom:10px">No measurements yet.</div>`}
+      <div class="levels" id="quality">
+        ${Object.entries(QUALITY_NAMES).map(([k, n]) => `<button class="btn ${draft.clip_quality === k ? "on" : ""}" data-quality="${k}">${n}</button>`).join("")}
+      </div>
+      <div class="hint" style="margin-top:6px">Your rating. Unusable clips are left out of accuracy. Say why in Notes.</div>
+    </div>
+
     <div class="card">
       <h2>True vs predicted</h2>
       <div class="compare">
@@ -407,6 +451,11 @@ function renderForm(keepStatus) {
     list.appendChild(row);
   }
 
+  form.querySelectorAll("[data-quality]").forEach(b => b.onclick = () => {
+    draft.clip_quality = draft.clip_quality === b.dataset.quality ? null : b.dataset.quality;
+    markDirty();
+    renderForm(true);
+  });
   form.querySelectorAll("[data-level]").forEach(b => b.onclick = () => {
     const level = Number(b.dataset.level);
     draft.true_level = draft.true_level === level ? null : level;
