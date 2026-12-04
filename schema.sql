@@ -112,7 +112,10 @@ create table spin_features (
     revolutions          real check (revolutions >= 0),
     position_changes     int  check (position_changes >= 0),
     difficult_variations int  check (difficult_variations >= 0),
-    speed_rpm            real check (speed_rpm > 0)
+    speed_rpm            real check (speed_rpm > 0),
+    -- Which method produced these values (e.g. rev-v1, see rotation.py).
+    feature_version      text not null default 'unknown',
+    computed_at          timestamptz not null default now()
 );
 
 -- ---------------------------------------------------------------------------
@@ -272,6 +275,27 @@ select spin_id,
        (percentile_cont(0.5) within group (order by jerk))::real   as jitter
 from motion
 group by spin_id;
+
+-- One row per spin that has both a detected and a hand-counted revolution total.
+-- error > 0 means the detector counted too many. Unusable clips are included but
+-- flagged, so summaries can leave them out.
+create view revolution_accuracy with (security_invoker = true) as
+select s.id                                    as spin_id,
+       split_part(v.file_url, '/', 2)          as file,
+       s.spin_type,
+       v.clip_quality,
+       sf.feature_version,
+       cl.true_revolutions,
+       sf.revolutions                          as detected_revolutions,
+       sf.revolutions - cl.true_revolutions    as error,
+       abs(sf.revolutions - cl.true_revolutions) as abs_error,
+       v.crop_w is not null                    as cropped
+from spins s
+join videos v         on v.id = s.video_id
+join spin_features sf on sf.spin_id = s.id
+join coach_labels cl  on cl.spin_id = s.id
+where cl.true_revolutions is not null
+  and sf.revolutions is not null;
 
 -- ---------------------------------------------------------------------------
 -- Row Level Security
