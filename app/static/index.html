@@ -513,16 +513,17 @@ async function save() {
 
 // ---------- uploading ----------
 
-let queue = [];   // {file, spinType, status, error, spinId}
+// Each item is a dropped file ({file}) or a file already in videos/ ({name, fromFolder}).
+let queue = [];   // + spinType, status, error, spinId
 let uploading = false;
 
 function addFiles(fileList) {
   for (const file of fileList) {
     const ext = file.name.split(".").pop().toLowerCase();
     if (!["mp4", "mov", "m4v"].includes(ext)) {
-      queue.push({ file, spinType: "", status: "error", error: "Not an .mp4, .mov or .m4v file" });
+      queue.push({ file, name: file.name, spinType: "", status: "error", error: "Not an .mp4, .mov or .m4v file" });
     } else {
-      queue.push({ file, spinType: "", status: "waiting" });
+      queue.push({ file, name: file.name, spinType: "", status: "waiting" });
     }
   }
   renderQueue();
@@ -532,12 +533,18 @@ function renderQueue() {
   const el = document.getElementById("queue");
   if (!queue.length) { el.innerHTML = ""; return; }
   el.innerHTML = "";
+  if (queue.some(q => q.fromFolder && q.status === "waiting")) {
+    const head = document.createElement("div");
+    head.className = "hint";
+    head.textContent = "Found in the videos folder, not processed yet:";
+    el.append(head);
+  }
   queue.forEach((item, i) => {
     const row = document.createElement("div");
     row.className = "queue-item";
     const name = document.createElement("div");
     name.className = "name";
-    name.textContent = item.file.name;
+    name.textContent = item.name;
     row.append(name);
 
     if (item.status === "waiting") {
@@ -574,7 +581,7 @@ function renderQueue() {
   if (!uploading) {
     const clear = document.createElement("button");
     clear.className = "btn";
-    clear.textContent = waiting.length ? "Cancel" : "Clear";
+    clear.textContent = waiting.length ? "Hide" : "Clear";
     clear.onclick = () => { queue = []; renderQueue(); };
     actions.append(clear);
   }
@@ -597,10 +604,19 @@ async function processQueue() {
     const timer = setInterval(() => { item.elapsed++; renderQueue(); }, 1000);
     renderQueue();
     try {
-      const body = new FormData();
-      body.append("file", item.file);
-      body.append("spin_type", item.spinType);
-      const res = await api("/api/upload", { method: "POST", body });
+      let res;
+      if (item.fromFolder) {
+        res = await api("/api/folder/process", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ file: item.name, spin_type: item.spinType }),
+        });
+      } else {
+        const body = new FormData();
+        body.append("file", item.file);
+        body.append("spin_type", item.spinType);
+        res = await api("/api/upload", { method: "POST", body });
+      }
       item.status = "done";
       item.spinId = res.spin_id;
       item.noPose = res.frames_without_pose;
@@ -643,6 +659,11 @@ document.addEventListener("drop", (e) => {
     return;
   }
   renderSummary();
+  try {
+    for (const f of await api("/api/folder"))
+      queue.push({ name: f.file, fromFolder: true, spinType: "", status: "waiting" });
+    renderQueue();
+  } catch {}
   if (!spins.length) {
     document.getElementById("viewer").innerHTML =
       `<div class="empty">No spins loaded yet. Run extract_pose.py and load_pose.py on a clip first.</div>`;

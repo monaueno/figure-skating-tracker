@@ -195,7 +195,6 @@ def upload(file: UploadFile, spin_type: str = Form(...)):
 
     stem = unique_stem(file.filename)
     video = Path("videos") / (stem + ext)  # relative, like the paths load_pose.py stores
-    out_dir = ROOT / "output" / stem
     (ROOT / "videos").mkdir(exist_ok=True)
 
     try:
@@ -206,17 +205,27 @@ def upload(file: UploadFile, spin_type: str = Form(...)):
                 if size > MAX_UPLOAD_BYTES:
                     raise HTTPException(413, "Video is larger than 1 GB.")
                 f.write(chunk)
+    except BaseException:
+        # Don't leave a partial copy behind.
+        (ROOT / video).unlink(missing_ok=True)
+        raise
+    # An uploaded file is our own copy, so remove it too if processing fails.
+    return process_video(video, spin_type, keep_video_on_error=False)
 
+
+def process_video(video, spin_type, keep_video_on_error):
+    """Run pose estimation on videos/<name> and load it, with the window set to
+    the whole clip. On failure, nothing is left half-processed."""
+    out_dir = ROOT / "output" / video.stem
+    try:
         result = extract(ROOT / video, ROOT / "models" / "pose_landmarker_heavy.task",
                          ROOT / "output", log=lambda *_: None)
         loaded = load(out_dir, spin_type, 0, result["frames"] - 1, video=video,
                       log=lambda *_: None)
     except Exception as e:
-        # Leave nothing half-processed behind, so the same file can be retried.
-        (ROOT / video).unlink(missing_ok=True)
         shutil.rmtree(out_dir, ignore_errors=True)
-        if isinstance(e, HTTPException):
-            raise
+        if not keep_video_on_error:
+            (ROOT / video).unlink(missing_ok=True)
         if isinstance(e, ValueError):
             raise HTTPException(400, str(e))
         raise HTTPException(500, f"Processing failed: {e}")
@@ -227,3 +236,35 @@ def upload(file: UploadFile, spin_type: str = Form(...)):
         "frames": result["frames"],
         "frames_without_pose": len(result["missing"]),
     }
+
+
+def unprocessed_files():
+    """Video files sitting directly in videos/ that aren't in the database yet."""
+    with connect() as conn:
+        loaded = {r["file_url"] for r in conn.execute("select file_url from videos")}
+    files = []
+    for p in sorted((ROOT / "videos").iterdir()):
+        rel = f"videos/{p.name}"
+        if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS and rel not in loaded:
+            files.append(p.name)
+    return files
+
+
+class FolderFile(BaseModel):
+    file: str
+    spin_type: Literal[tuple(SPIN_TYPES)]
+
+
+@app.get("/api/folder")
+def folder():
+    return [{"file": name, "size_mb": round((ROOT / "videos" / name).stat().st_size / 1e6, 1)}
+            for name in unprocessed_files()]
+
+
+@app.post("/api/folder/process")
+def process_folder_file(item: FolderFile):
+    # Only accept names from the folder listing, never arbitrary paths.
+    if item.file not in unprocessed_files():
+        raise HTTPException(400, f"{item.file} isn't an unprocessed video in videos/.")
+    # This is the user's own file: keep it even if processing fails.
+    return process_video(Path("videos") / item.file, item.spin_type, keep_video_on_error=True)
