@@ -17,7 +17,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from rotation import VERSION, count_turns, load_spins, signed_width, smooth
+from rotation import VERSION, count_turns, load_spins, signed_width, smooth, smoothing_frames
 
 BLUE = "#2a78d6"
 INK = "#0b0b0b"
@@ -46,7 +46,7 @@ def main():
 
     print(f"{'spin':>4}  {'file':22} {'type':12} {'quality':9} {'coach':>5} {'detector':>8} {'error':>6}")
     for ax, spin in zip(axes, spins):
-        signal = smooth(signed_width(spin))
+        signal = smooth(signed_width(spin), smoothing_frames(spin["fps"]))
         turns = count_turns(signal)
         truth = spin["true_revolutions"]
         err = None if truth is None else len(turns) - truth

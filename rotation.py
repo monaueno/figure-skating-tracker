@@ -15,11 +15,21 @@ from dotenv import load_dotenv
 
 # Bump this whenever the counting method or its settings change, so stored
 # features and evaluations can be traced to the method that produced them.
-VERSION = "rev-v1"
+VERSION = "rev-v2"
 
-# Settings for rev-v1, calibrated on the first 11 labeled spins (see README):
-SMOOTHING = 5      # median filter width in frames; removes wobbles near zero
-HYSTERESIS = 0.2   # in torso lengths: a swing must pass +/- this to count
+# Settings, calibrated on the first 11 labeled spins (see README):
+#   rev-v1: 5-frame median, hysteresis 0.2  -> mean error 1.36 revolutions
+#   rev-v2: 0.23 s median, hysteresis 0.1   -> mean error 1.00 (also 1.00 in
+#           leave-one-out testing). Shoulders only: adding the hip line was worse.
+SMOOTHING_SECONDS = 0.23  # median filter width; 7 frames at 30 fps
+HYSTERESIS = 0.1          # in torso lengths: a swing must pass +/- this to count
+
+
+def smoothing_frames(fps):
+    """Smoothing width in frames for this frame rate (odd, at least 1), so a
+    60 fps clip is smoothed over the same time span as a 30 fps one."""
+    n = max(1, round(SMOOTHING_SECONDS * fps))
+    return n if n % 2 else n + 1
 
 QUERY = """
 select s.id, split_part(v.file_url, '/', 2) as file, s.spin_type, s.start_frame, s.end_frame,
@@ -78,7 +88,7 @@ def signed_width(spin):
     return [(n, None if dx is None else dx / scale) for n, dx in raw]
 
 
-def smooth(signal, width=SMOOTHING):
+def smooth(signal, width):
     """Rolling median over `width` frames, skipping frames with no pose."""
     if width <= 1:
         return signal
@@ -112,7 +122,7 @@ def count_turns(signal, hysteresis=HYSTERESIS):
 
 def revolutions(spin):
     """Counted revolutions, average speed (rpm, None if no turns) and turn frames."""
-    turns = count_turns(smooth(signed_width(spin)))
+    turns = count_turns(smooth(signed_width(spin), smoothing_frames(spin["fps"])))
     seconds = (spin["end_frame"] - spin["start_frame"] + 1) / spin["fps"]
     rpm = len(turns) / seconds * 60 if turns else None
     return len(turns), rpm, turns
