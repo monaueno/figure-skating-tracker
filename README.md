@@ -42,6 +42,7 @@ erDiagram
   RULE_VERSIONS ||--o{ PREDICTIONS : "applied in"
   COACH_LABELS ||--o{ COACH_LABEL_FEATURES : "features present"
   LEVEL_FEATURES ||--o{ COACH_LABEL_FEATURES : "labeled as"
+  SPINS ||--o{ COACH_POSITION_SEGMENTS : "labeled by coach"
 
   SKATERS {
     bigint id PK
@@ -128,9 +129,22 @@ erDiagram
   COACH_LABELS {
     bigint spin_id PK, FK
     int true_level
+    int attempted_level "nullable"
     real true_revolutions
     text notes
     timestamptz labeled_at
+  }
+  COACH_POSITION_SEGMENTS {
+    bigint id PK
+    bigint spin_id FK
+    text position
+    text variation "nullable"
+    int start_frame
+    int end_frame
+    real revolutions
+    bool counted "nullable"
+    text fail_reason "nullable"
+    text note "nullable"
   }
   LEVEL_FEATURES {
     text code PK
@@ -163,6 +177,7 @@ erDiagram
 - Clip quality has two parts: `videos.clip_quality` is the coach's rating (good, poor, unusable; empty = not reviewed), and the `spin_quality` view measures each spin from its keypoints (share of frames with a pose, skater size, skeleton jumps between frames, jitter) using `LAG` window functions. Unusable clips are kept but left out of accuracy. The view uses `security_invoker` so it obeys row level security.
 - `videos.crop_*` is an optional box (pixels) that pose estimation ran inside. MediaPipe shrinks the whole frame to about 256 px before finding people, so a skater filmed from far away is easily missed or confused with others; cropping to where the skater spins fixed this on test footage (pose found in 30% of frames uncropped, 98% cropped). Keypoints are still stored as fractions of the full frame, so cropped and uncropped clips are comparable, and reprocessing with a crop replaces only `keypoints`, keeping frames, windows and labels.
 - `spin_features.feature_version` records which counting method produced the values (`rotation.VERSION`, e.g. `rev-v1`). The `revolution_accuracy` view lines detected revolutions up with the coach's hand counts; `evaluate.py` summarizes it.
+- `coach_position_segments` is the coach's ground truth for positions: frame ranges with a position, an optional variation (catch-foot, Biellmann…) and the revolutions held. An exclusion constraint (`btree_gist`) stops two segments of one spin from overlapping, enforced by the database rather than application code. `position_segments` is the detector's version of the same thing, so the two can be compared. `counted` and `fail_reason` record whether an attempted variation counted and why not (not held long enough, position not reached, not difficult, repeated), and `coach_labels.attempted_level` records the planned level, so the rules can be checked on their reasoning, not just the final level.
 - Deleting a skater or video cascades to everything derived from it.
 - Row Level Security is enabled on every table with no policies, so Supabase's public Data API can't read or write them. The backend connects as `postgres`, which bypasses RLS.
 - Videos are stored in object storage. The database holds only the URL.
@@ -245,3 +260,33 @@ Dates are flexible; each day is about 1–2 hours of the 30–40 hour budget.
 |  Coach: true level [ 3 v ]   [ Save ]    |
 +------------------------------------------+
 ```
+## 6. Results so far
+
+Test set: 11 spins from 9 phone videos (clips from the stands cropped around the skater), labeled by the coach under the ISU 2026-27 rules. All 11 have a true level, features, a revolution count and a quality rating; 5 also have position segments. Run `compute_features.py` then `evaluate.py` to reproduce.
+
+**Pose tracking.** On footage filmed from the stands, MediaPipe often missed the skater or tracked spectators (pose found in as few as 30% of frames). Cropping to where the skater spins raised it to 82-99% on every clip.
+
+**Revolution counter** (`rotation.py`): counts swings of the signed shoulder width (right minus left shoulder x, in torso lengths).
+
+| Version | Change | Mean error vs. coach (11 spins) | Within ±1 |
+|---|---|---|---|
+| none | raw signal | 4.3 revolutions | — |
+| rev-v1 | 5-frame median smoothing | 1.36 | 7 |
+| rev-v2 | 0.23 s smoothing, lower threshold | **1.00** (1.00 leave-one-out) | 8 |
+
+Tried and rejected: adding the hip line (noisier than the shoulders), and counting the width's magnitude to survive left/right swaps (fixed one clip, hurt the rest). Known limitation: in catch-foot and arms-overhead positions MediaPipe can swap left and right when the back faces the camera, losing half-turns.
+
+**Positions** (`positions.py`): three rules straight from the ISU definitions, using body measurements normalized by leg length:
+
+- sit: hips within half a leg length of the skate (thigh at least level with the ice)
+- camel: torso tilted over 45 degrees and free knee at about hip level or higher
+- otherwise upright (layback and Biellmann are upright variations)
+
+| Version | Change | Frames in the right position (5 spins) | Revolutions per segment |
+|---|---|---|---|
+| pos-v1 | rules + 0.3 s majority smoothing | 93% | mean error 0.29 |
+| pos-v2 | merge runs held under 1 revolution | **95%** | mean error 0.29 |
+
+The detector agrees with the coach on whether a position was held 2 revolutions in 7 of 12 segments; 4 of the 5 disagreements are holds the coach counted as 2 and the detector measured at 1.6-1.9. Holds near 2 revolutions will be reported as borderline rather than forced into pass or fail.
+
+**Caveats.** The thresholds above were chosen while looking at these same spins, so these numbers are optimistic. Leave-one-out testing helps for the revolution counter; a held-out set of new clips is still needed for a fair final number. Sit is underrepresented (one labeled sit segment with poses, in one spin).

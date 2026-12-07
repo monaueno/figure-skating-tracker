@@ -123,6 +123,29 @@
   .metrics .warn { color: var(--bad); font-weight: 600; }
   .metrics .ok { color: var(--good); }
   .chip.warn { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
+  .timeline { position: relative; height: 18px; border-radius: 5px; background: var(--bg);
+              border: 1px solid var(--line); overflow: hidden; margin: 4px 0 2px; }
+  .timeline .seg { position: absolute; top: 0; bottom: 0; }
+  .timeline .now { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--ink-2); margin-bottom: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 3px; vertical-align: -1px; }
+  .segment { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 6px; }
+  .segment .top { display: flex; gap: 6px; margin-bottom: 6px; }
+  .segment .top select, .segment .top input { font: inherit; padding: 4px 6px; border-radius: 6px;
+       border: 1px solid var(--line); background: var(--panel); color: var(--ink); min-width: 0; }
+  .segment .top input { flex: 1; }
+  .segment .bottom { display: grid; grid-template-columns: auto 1fr auto auto 1fr auto auto 1fr; gap: 4px; align-items: center;
+       font-size: 12px; color: var(--ink-2); }
+  .segment .bottom input { font: inherit; width: 100%; padding: 3px 5px; border-radius: 6px;
+       border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  .segment button.mini { font: inherit; font-size: 11px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--line);
+       background: var(--panel); color: var(--ink); cursor: pointer; }
+  .segment .del { margin-left: auto; }
+  .segment .why { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .segment .why select, .segment .why input { font: inherit; font-size: 12px; padding: 3px 5px; border-radius: 6px;
+       border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  .segment .why input { flex: 1; min-width: 120px; }
+  .gap { margin-top: 6px; font-size: 13px; color: var(--ink-2); }
   select.spin-type { font: inherit; width: 100%; padding: 6px 8px; border-radius: 8px;
                      background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
 
@@ -156,6 +179,16 @@
 const LEVEL_NAMES = ["Base", "Level 1", "Level 2", "Level 3", "Level 4"];
 const SPIN_TYPES = ["upright", "layback", "camel", "sit", "combination"];
 const QUALITY_NAMES = { good: "Good", poor: "Poor", unusable: "Unusable" };
+const POSITIONS = ["upright", "layback", "camel", "sit", "transition"];
+const FAIL_REASONS = {
+  not_held: "Not held long enough",
+  position_not_reached: "Position not reached",
+  not_difficult: "Not a difficult variation",
+  repeated: "Already counted (repeated)",
+  other: "Other",
+};
+// Fixed position -> color, so a position looks the same on every spin.
+const POSITION_COLORS = { upright: "#2a78d6", layback: "#e87ba4", camel: "#eb6834", sit: "#1baf7a", transition: "#b4b2ab" };
 
 // Rough thresholds, set from a clean clip (pose 100%, size 0.25, 0 jumps,
 // jitter 0.03). Adjust once you've seen more clips.
@@ -249,9 +282,11 @@ function freshDraft(current) {
     start_frame: current.start_frame,
     end_frame: current.end_frame,
     true_level: current.true_level,
+    attempted_level: current.attempted_level,
     true_revolutions: current.true_revolutions,
     notes: current.notes || "",
     features: { ...current.features },
+    segments: (current.segments || []).map(g => ({ ...g })),
     dirty: false,
   };
 }
@@ -337,6 +372,10 @@ function renderViewer() {
   setupCrop(video);
 
   viewer.stepVideo = (delta) => goTo(frameAt(video.currentTime) + delta);
+  viewer.currentFrame = () => frameAt(video.currentTime);
+  viewer.goToFrame = goTo;
+  video.addEventListener("seeked", () => updateTimelineMarker());
+  video.addEventListener("timeupdate", () => updateTimelineMarker());
   viewer.togglePlay = () => video.paused ? video.play() : video.pause();
 }
 
@@ -511,8 +550,29 @@ function renderForm(keepStatus) {
     </div>
 
     <div class="field">
+      <span class="label">Attempted level <span class="hint">(optional: what the skater was going for)</span></span>
+      <div class="levels">
+        ${LEVEL_NAMES.map((n, i) => `<button class="btn ${draft.attempted_level === i ? "on" : ""}" data-attempted="${i}">${i === 0 ? "Base" : i}</button>`).join("")}
+      </div>
+      ${draft.attempted_level != null && truth != null ? `<div class="gap">${
+        draft.attempted_level > truth ? `Attempted ${LEVEL_NAMES[draft.attempted_level]}, awarded ${LEVEL_NAMES[truth]}: lost ${draft.attempted_level - truth} level${draft.attempted_level - truth > 1 ? "s" : ""}. Mark why on the segments below.`
+        : draft.attempted_level === truth ? "Got the level that was attempted." : `Awarded higher than attempted.`}</div>` : ""}
+    </div>
+
+    <div class="field">
       <label for="revs">True revolutions <span class="hint">(within frames ${draft.start_frame}–${draft.end_frame})</span></label>
       <input type="number" id="revs" min="0" step="0.5" value="${draft.true_revolutions ?? ""}">
+    </div>
+
+    <div class="field">
+      <span class="label">Positions</span>
+      <div class="hint" style="margin-bottom:6px">Mark each position with its frames and the revolutions held in it.
+        Step the video to a frame, then use "now" to set a start or end.</div>
+      <div class="timeline" id="timeline"></div>
+      <div class="legend">${POSITIONS.map(p => `<span><i style="background:${POSITION_COLORS[p]}"></i>${p}</span>`).join("")}</div>
+      <div id="segments"></div>
+      <button class="btn" id="add-segment">+ Add segment</button>
+      <div class="hint" id="segment-total" style="margin-top:6px"></div>
     </div>
 
     <div class="field">
@@ -535,6 +595,7 @@ function renderForm(keepStatus) {
     ${truth != null ? `<div class="hint" style="margin-top:10px">To remove this label, click the selected level again, then save.</div>` : ""}`;
 
   if (s.explanation) form.querySelector(".explain").textContent = JSON.stringify(s.explanation, null, 2);
+  renderSegments();
   document.getElementById("notes").value = draft.notes;
 
   const list = document.getElementById("features");
@@ -572,6 +633,12 @@ function renderForm(keepStatus) {
     markDirty();
     renderForm(true);
   });
+  form.querySelectorAll("[data-attempted]").forEach(b => b.onclick = () => {
+    const level = Number(b.dataset.attempted);
+    draft.attempted_level = draft.attempted_level === level ? null : level;
+    markDirty();
+    renderForm(true);
+  });
   form.querySelectorAll("[data-level]").forEach(b => b.onclick = () => {
     const level = Number(b.dataset.level);
     draft.true_level = draft.true_level === level ? null : level;
@@ -584,6 +651,130 @@ function renderForm(keepStatus) {
   document.getElementById("spin-type").onchange = (e) => { draft.spin_type = e.target.value; markDirty(); };
   if (draft.dirty && !keepStatus) showUnsaved();
   document.getElementById("save").onclick = save;
+}
+
+// ---------- position segments ----------
+
+function renderSegments() {
+  const box = document.getElementById("segments");
+  if (!box) return;
+  box.innerHTML = "";
+  draft.segments.sort((a, b) => a.start_frame - b.start_frame);
+  draft.segments.forEach((g, i) => {
+    const el = document.createElement("div");
+    el.className = "segment";
+    el.style.borderLeft = `4px solid ${POSITION_COLORS[g.position]}`;
+    el.innerHTML = `
+      <div class="top">
+        <select data-k="position">${POSITIONS.map(p => `<option ${p === g.position ? "selected" : ""}>${p}</option>`).join("")}</select>
+        <input data-k="variation" placeholder="variation (optional): catch-foot, biellmann…">
+        <button class="mini del" title="Remove this segment">✕</button>
+      </div>
+      <div class="bottom">
+        <span>start</span><input type="number" data-k="start_frame" min="0"><button class="mini" data-now="start_frame">now</button>
+        <span>end</span><input type="number" data-k="end_frame" min="0"><button class="mini" data-now="end_frame">now</button>
+        <span>revs</span><input type="number" data-k="revolutions" min="0" step="0.5">
+      </div>
+      <div class="why">
+        <select data-k="counted" title="Did this variation count as a feature?">
+          <option value="">not a feature attempt</option>
+          <option value="yes" ${g.counted === true ? "selected" : ""}>✓ counted</option>
+          <option value="no" ${g.counted === false ? "selected" : ""}>✗ didn't count</option>
+        </select>
+        ${g.counted === false ? `
+          <select data-k="fail_reason">
+            <option value="">why not?</option>
+            ${Object.entries(FAIL_REASONS).map(([k, n]) => `<option value="${k}" ${g.fail_reason === k ? "selected" : ""}>${n}</option>`).join("")}
+          </select>
+          <input data-k="note" placeholder="detail, e.g. held 2 of 3 revs">` : ""}
+      </div>`;
+    el.querySelector('[data-k="variation"]').value = g.variation || "";
+    el.querySelector('[data-k="start_frame"]').value = g.start_frame;
+    el.querySelector('[data-k="end_frame"]').value = g.end_frame;
+    el.querySelector('[data-k="revolutions"]').value = g.revolutions ?? "";
+    const noteInput = el.querySelector('[data-k="note"]');
+    if (noteInput) noteInput.value = g.note || "";
+    el.querySelectorAll("[data-k]").forEach(input => {
+      input.oninput = input.onchange = () => {
+        const k = input.dataset.k;
+        if (k === "counted") {
+          g.counted = input.value === "" ? null : input.value === "yes";
+          if (g.counted !== false) { g.fail_reason = null; g.note = null; }
+          markDirty();
+          renderSegments();  // show or hide the "why not" fields
+          return;
+        }
+        if (k === "position" || k === "variation" || k === "note") g[k] = input.value;
+        else if (k === "fail_reason") g[k] = input.value || null;
+        else g[k] = input.value === "" ? null : Number(input.value);
+        if (k === "position") el.style.borderLeft = `4px solid ${POSITION_COLORS[g.position]}`;
+        markDirty();
+        renderTimeline();
+        renderSegmentTotal();
+      };
+    });
+    el.querySelectorAll("[data-now]").forEach(b => b.onclick = () => {
+      const v = document.getElementById("viewer");
+      if (!v.currentFrame) return;
+      g[b.dataset.now] = v.currentFrame();
+      markDirty();
+      renderSegments();
+    });
+    el.querySelector(".del").onclick = () => { draft.segments.splice(i, 1); markDirty(); renderSegments(); };
+    // Clicking the segment's start/end label jumps the video there.
+    el.querySelectorAll(".bottom span").forEach((lbl, j) => {
+      if (j > 1) return;
+      lbl.style.cursor = "pointer";
+      lbl.title = "Go to this frame";
+      lbl.onclick = () => document.getElementById("viewer").goToFrame?.(j === 0 ? g.start_frame : g.end_frame);
+    });
+    box.append(el);
+  });
+  document.getElementById("add-segment").onclick = () => {
+    const last = draft.segments[draft.segments.length - 1];
+    const start = last ? Math.min(last.end_frame + 1, draft.end_frame - 1) : draft.start_frame;
+    const now = document.getElementById("viewer").currentFrame?.() ?? draft.end_frame;
+    const end = now > start ? now : draft.end_frame;
+    draft.segments.push({ position: "upright", variation: "", start_frame: start, end_frame: end, revolutions: null,
+                          counted: null, fail_reason: null, note: null });
+    markDirty();
+    renderSegments();
+  };
+  renderTimeline();
+  renderSegmentTotal();
+}
+
+function renderTimeline() {
+  const tl = document.getElementById("timeline");
+  if (!tl) return;
+  const a = draft.start_frame, b = draft.end_frame, span = Math.max(1, b - a);
+  tl.innerHTML = draft.segments.map(g => {
+    const left = Math.max(0, (g.start_frame - a) / span * 100);
+    const width = Math.max(0.5, (Math.min(g.end_frame, b) - Math.max(g.start_frame, a)) / span * 100);
+    return `<div class="seg" title="${g.position} ${g.start_frame}–${g.end_frame}"
+                 style="left:${left}%;width:${width}%;background:${POSITION_COLORS[g.position]}"></div>`;
+  }).join("") + `<div class="now" id="timeline-now"></div>`;
+  updateTimelineMarker();
+}
+
+function updateTimelineMarker() {
+  const now = document.getElementById("timeline-now");
+  const v = document.getElementById("viewer");
+  if (!now || !v.currentFrame || !draft) return;
+  const pct = (v.currentFrame() - draft.start_frame) / Math.max(1, draft.end_frame - draft.start_frame) * 100;
+  now.style.left = Math.min(100, Math.max(0, pct)) + "%";
+}
+
+function renderSegmentTotal() {
+  const el = document.getElementById("segment-total");
+  if (!el) return;
+  if (!draft.segments.length) { el.textContent = "No segments yet."; return; }
+  const total = draft.segments.reduce((sum, g) => sum + (g.revolutions || 0), 0);
+  const missing = draft.segments.filter(g => g.revolutions == null).length;
+  let text = `Segments add up to ${total} revolution${total === 1 ? "" : "s"}`;
+  if (draft.true_revolutions != null) text += ` (true revolutions: ${draft.true_revolutions})`;
+  if (missing) text += ` · ${missing} without a count`;
+  el.textContent = text + ".";
 }
 
 function showUnsaved() {

@@ -159,8 +159,41 @@ create table coach_labels (
     spin_id    bigint primary key references spins (id) on delete cascade,
     true_level int    not null check (true_level between 0 and 4),
     true_revolutions real check (true_revolutions >= 0),
+    -- The level the spin was planned or attempted at. Optional.
+    attempted_level  int  check (attempted_level between 0 and 4),
     notes      text,
     labeled_at timestamptz not null default now()
+);
+
+-- The coach's position segments: ground truth for position detection and for
+-- revolutions held in each position. Segments of one spin can't overlap; the
+-- exclusion constraint needs btree_gist to combine = and && in one index.
+create extension if not exists btree_gist with schema extensions;
+
+create table coach_position_segments (
+    id          bigint generated always as identity primary key,
+    spin_id     bigint not null references spins (id) on delete cascade,
+    position    text   not null
+                check (position in ('upright', 'layback', 'camel', 'sit', 'transition')),
+    -- Optional detail for difficult variations, e.g. 'catch-foot', 'biellmann',
+    -- 'broken leg', 'layover'. Free text for now; Day 7 decides what counts.
+    variation   text,
+    start_frame int    not null check (start_frame >= 0),
+    end_frame   int    not null,
+    revolutions real   check (revolutions >= 0),
+    -- Did the variation count as a feature, and if not, why? counted is NULL
+    -- for plain positions that weren't trying to be a feature.
+    counted     boolean,
+    fail_reason text   check (fail_reason in
+                    ('not_held', 'position_not_reached', 'not_difficult', 'repeated', 'other')),
+    note        text,
+    check (end_frame > start_frame),
+    constraint coach_segments_reason_only_if_not_counted
+        check (fail_reason is null or counted is false),
+    constraint coach_segments_no_overlap exclude using gist (
+        spin_id with =,
+        int4range(start_frame, end_frame, '[]') with &&
+    )
 );
 
 -- 2026-27 ISU spin level features. Level = number of valid features (max 4);
@@ -317,5 +350,6 @@ alter table predictions       enable row level security;
 alter table coach_labels      enable row level security;
 alter table level_features    enable row level security;
 alter table coach_label_features enable row level security;
+alter table coach_position_segments enable row level security;
 
 commit;

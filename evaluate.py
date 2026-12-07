@@ -1,15 +1,24 @@
-"""How well does the revolution counter match the coach's hand counts?
+"""How well do the detected features match the coach's labels?
 
 Usage:
     .venv/bin/python evaluate.py
 
-Reads the revolution_accuracy view. Run compute_features.py first.
+1. Total revolutions per spin vs. the coach's count (revolution_accuracy view).
+2. Positions and revolutions held in each of the coach's position segments,
+   including whether both agree on the 2-revolution rule.
+Run compute_features.py first.
 """
 
 import os
+from collections import Counter
 
 import psycopg
 from dotenv import load_dotenv
+
+import positions
+import rotation
+
+MIN_REVS_IN_POSITION = 2  # ISU 2026-27: a position or difficult variation counts after 2 revolutions
 
 SUMMARY = """
 select count(*)                                  as spins,
@@ -62,6 +71,59 @@ def main():
         print(f"  {'spin':>4} {'file':24} {'type':12} {'quality':9} {'coach':>5} {'detected':>8} {'error':>6}")
         for sid, f, t, q, v, truth, det, err in conn.execute(PER_SPIN):
             print(f"  {sid:>4} {f[:24]:24} {t:12} {q:9} {truth:>5g} {det:>8g} {err:>+6g}")
+
+        evaluate_positions(conn)
+
+
+def evaluate_positions(conn):
+    """Compare detected positions and revolutions with the coach's segments."""
+    segs = conn.execute(
+        """select g.spin_id, g.position, coalesce(g.variation, ''), g.start_frame, g.end_frame, g.revolutions
+           from coach_position_segments g
+           join spins s on s.id = g.spin_id
+           join videos v on v.id = s.video_id
+           where g.position <> 'transition' and coalesce(v.clip_quality, 'good') <> 'unusable'
+           order by g.spin_id, g.start_frame"""
+    ).fetchall()
+    if not segs:
+        print("\nNo coach position segments to compare with.")
+        return
+    spin_ids = sorted({g[0] for g in segs})
+    frame_pos = dict(conn.execute(
+        """select spin_id::text || ':' || frame_no::text, position from frames
+           where spin_id = any(%s) and position is not null""", (spin_ids,)).fetchall())
+    clocks = {s["id"]: positions.revolution_clock(rotation.revolutions(s)[2])
+              for s in rotation.load_spins() if s["id"] in spin_ids}
+
+    print(f"\nPositions ({positions.VERSION}) vs. coach segments ({len(segs)} segments in {len(spin_ids)} spins)")
+    frames_right = frames_total = 0
+    rule_agree = rule_total = 0
+    rev_errors = []
+    print(f"  {'spin':>4} {'coach segment':30} {'frames':>9} {'detected as':16} {'coach revs':>10} {'detected':>8}  2-rev rule")
+    for sid, pos, var, a, b, coach_revs in segs:
+        truth = "upright" if pos == "layback" else pos
+        detected = [frame_pos.get(f"{sid}:{n}") for n in range(a, b + 1)]
+        votes = Counter(d for d in detected if d)
+        right = votes[truth]
+        frames_right += right
+        frames_total += b - a + 1
+        main = votes.most_common(1)[0][0] if votes else "?"
+        det_revs = positions.revolutions_between(clocks.get(sid), a, b)
+        rule = ""
+        if coach_revs is not None and det_revs is not None:
+            rev_errors.append(abs(det_revs - coach_revs))
+            coach_ok, det_ok = coach_revs >= MIN_REVS_IN_POSITION, det_revs >= MIN_REVS_IN_POSITION
+            rule_total += 1
+            rule_agree += coach_ok == det_ok
+            rule = ("both pass" if coach_ok else "both fail") if coach_ok == det_ok else \
+                   ("MISSED (coach passes)" if coach_ok else "FALSE PASS")
+        label = f"{pos}{' (' + var + ')' if var else ''}"[:30]
+        print(f"  {sid:>4} {label:30} {a:>4}-{b:<4} {main:7} {right / (b - a + 1):4.0%}   "
+              f"{'' if coach_revs is None else f'{coach_revs:g}':>10} {'' if det_revs is None else f'{det_revs:.1f}':>8}  {rule}")
+    print(f"  Frames in the right position: {frames_right}/{frames_total} ({frames_right / frames_total:.0%})")
+    if rev_errors:
+        print(f"  Revolutions per segment: mean error {sum(rev_errors) / len(rev_errors):.2f} over {len(rev_errors)} segments")
+        print(f"  Agrees with the coach on the {MIN_REVS_IN_POSITION}-revolution rule: {rule_agree}/{rule_total}")
 
 
 if __name__ == "__main__":

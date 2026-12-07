@@ -1,11 +1,14 @@
-"""Compute spin features and save them to spin_features.
+"""Compute spin features and save them to the database.
 
 Usage:
     .venv/bin/python compute_features.py            # every spin
     .venv/bin/python compute_features.py --spin 7   # one spin
 
-Currently fills revolutions and speed_rpm (average over the spin window).
-position_changes and difficult_variations come later (Days 6-7).
+For each spin (inside its start-end window):
+  spin_features      revolutions, average speed_rpm, position_changes
+  frames.position    upright / sit / camel per frame (positions.py)
+  position_segments  runs of one position, with revolutions held in each
+difficult_variations comes later (Day 7).
 """
 
 import argparse
@@ -14,6 +17,7 @@ import os
 import psycopg
 from dotenv import load_dotenv
 
+import positions
 import rotation
 
 
@@ -25,27 +29,59 @@ def main():
     spins = rotation.load_spins(args.spin)
     if not spins:
         raise SystemExit("No spins found.")
-
-    rows = []
-    for spin in spins:
-        revs, rpm, _ = rotation.revolutions(spin)
-        rows.append((spin["id"], revs, rpm, rotation.VERSION))
-        print(f"spin {spin['id']:>3}  {spin['file'][:24]:24} {revs:>3} revolutions"
-              + (f"  {rpm:5.0f} rpm" if rpm else ""))
+    pose = positions.load_frames(args.spin)
+    version = f"{rotation.VERSION}+{positions.VERSION}"
 
     load_dotenv(".env")
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        conn.cursor().executemany(
-            """insert into spin_features (spin_id, revolutions, speed_rpm, feature_version)
-               values (%s, %s, %s, %s)
-               on conflict (spin_id) do update set
-                   revolutions = excluded.revolutions,
-                   speed_rpm = excluded.speed_rpm,
-                   feature_version = excluded.feature_version,
-                   computed_at = now()""",
-            rows,
-        )
-    print(f"Saved features for {len(rows)} spin(s) with {rotation.VERSION}.")
+        for spin in spins:
+            sid = spin["id"]
+            revs, rpm, turns = rotation.revolutions(spin)
+            clock = positions.revolution_clock(turns)
+            labels = positions.frame_positions(pose[sid]) if sid in pose else {}
+            segs = positions.segments(labels, spin["fps"], clock) if labels else []
+            # Frame positions follow the final segments, so both always agree.
+            labels = {n: pos for pos, a, b in segs for n in range(a, b + 1)}
+            seg_rows = [(sid, pos, a, b, positions.revolutions_between(clock, a, b))
+                        for pos, a, b in segs]
+
+            # One transaction per spin: features, frame positions and segments
+            # always describe the same computation.
+            with conn.transaction():
+                conn.execute(
+                    """insert into spin_features
+                           (spin_id, revolutions, speed_rpm, position_changes, feature_version)
+                       values (%s, %s, %s, %s, %s)
+                       on conflict (spin_id) do update set
+                           revolutions = excluded.revolutions,
+                           speed_rpm = excluded.speed_rpm,
+                           position_changes = excluded.position_changes,
+                           feature_version = excluded.feature_version,
+                           computed_at = now()""",
+                    (sid, revs, rpm, max(0, len(segs) - 1), version),
+                )
+                conn.execute("update frames set position = null where spin_id = %s", (sid,))
+                if labels:
+                    frame_nos = sorted(labels)
+                    conn.execute(
+                        """update frames f set position = v.position
+                           from unnest(%s::int[], %s::text[]) as v(frame_no, position)
+                           where f.spin_id = %s and f.frame_no = v.frame_no""",
+                        (frame_nos, [labels[n] for n in frame_nos], sid),
+                    )
+                conn.execute("delete from position_segments where spin_id = %s", (sid,))
+                if seg_rows:
+                    conn.cursor().executemany(
+                        """insert into position_segments
+                               (spin_id, position, start_frame, end_frame, revolutions)
+                           values (%s, %s, %s, %s, %s)""",
+                        seg_rows,
+                    )
+
+            seg_text = ", ".join(f"{p} {r if r is not None else '?'}" for _, p, _, _, r in seg_rows)
+            print(f"spin {sid:>3}  {spin['file'][:22]:22} {revs:>3} revs"
+                  + (f" {rpm:4.0f} rpm" if rpm else "") + f" | {seg_text}")
+    print(f"Saved features for {len(spins)} spin(s) with {version}.")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,22 @@ def connect():
     return psycopg.connect(DATABASE_URL, row_factory=dict_row)
 
 
+POSITIONS = ["upright", "layback", "camel", "sit", "transition"]
+
+
+class SegmentIn(BaseModel):
+    position: Literal[tuple(POSITIONS)]
+    variation: str | None = None
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(ge=0)
+    revolutions: float | None = Field(default=None, ge=0)
+    # Did this variation count as a feature? None = not trying to be one.
+    counted: bool | None = None
+    fail_reason: Literal["not_held", "position_not_reached", "not_difficult",
+                         "repeated", "other"] | None = None
+    note: str | None = None
+
+
 class LabelIn(BaseModel):
     spin_type: Literal[tuple(SPIN_TYPES)] | None = None
     # The coach's rating of the footage; None = not reviewed yet.
@@ -46,10 +62,13 @@ class LabelIn(BaseModel):
     start_frame: int = Field(ge=0)
     end_frame: int = Field(ge=0)
     true_level: int | None = Field(default=None, ge=0, le=4)
+    attempted_level: int | None = Field(default=None, ge=0, le=4)
     true_revolutions: float | None = Field(default=None, ge=0)
     notes: str | None = None
     # feature code -> how many times it occurs (0 or missing = not present)
     features: dict[str, int] = {}
+    # The coach's position segments; None leaves the saved ones unchanged.
+    segments: list[SegmentIn] | None = None
 
 
 @app.get("/")
@@ -76,8 +95,9 @@ def spins():
                    v.crop_x, v.crop_y, v.crop_w, v.crop_h,
                    q.pose_found_rate, q.skater_size, q.skeleton_jumps, q.jitter,
                    (select count(*) from frames f where f.spin_id = s.id) as n_frames,
-                   cl.true_level, cl.true_revolutions, cl.notes, cl.labeled_at,
+                   cl.true_level, cl.attempted_level, cl.true_revolutions, cl.notes, cl.labeled_at,
                    coalesce(lf.features, '{}'::json) as features,
+                   coalesce(seg.segments, '[]'::json) as segments,
                    p.predicted_level, p.explanation, p.model_version, p.rule_version
             from spins s
             join videos v on v.id = s.video_id
@@ -87,6 +107,14 @@ def spins():
                 select json_object_agg(feature_code, count) as features
                 from coach_label_features where spin_id = s.id
             ) lf on true
+            left join lateral (
+                select json_agg(json_build_object(
+                           'position', position, 'variation', variation,
+                           'start_frame', start_frame, 'end_frame', end_frame,
+                           'revolutions', revolutions, 'counted', counted,
+                           'fail_reason', fail_reason, 'note', note) order by start_frame) as segments
+                from coach_position_segments where spin_id = s.id
+            ) seg on true
             left join lateral (
                 select predicted_level, explanation, model_version, rule_version
                 from predictions where spin_id = s.id
@@ -116,6 +144,15 @@ def save_label(spin_id: int, label: LabelIn):
             for r in conn.execute("select code, max_per_spin from level_features")
         }
         chosen = {code: n for code, n in label.features.items() if n > 0}
+        for seg in label.segments or []:
+            if seg.end_frame <= seg.start_frame:
+                raise HTTPException(400, f"A {seg.position} segment ends before it starts.")
+            if seg.fail_reason and seg.counted is not False:
+                raise HTTPException(400, f"A reason why it didn't count needs 'counted: no' ({seg.position} segment).")
+            if seg.start_frame < label.start_frame or seg.end_frame > label.end_frame:
+                raise HTTPException(
+                    400, f"The {seg.position} segment ({seg.start_frame}-{seg.end_frame}) is outside "
+                         f"the spin window ({label.start_frame}-{label.end_frame}).")
         for code, n in chosen.items():
             if code not in limits:
                 raise HTTPException(400, f"Unknown feature: {code}")
@@ -123,39 +160,60 @@ def save_label(spin_id: int, label: LabelIn):
                 raise HTTPException(400, f"{code} counts at most {limits[code]} per spin.")
 
         # All of this commits together, or not at all.
-        with conn.transaction():
-            conn.execute(
-                """update spins set start_frame = %s, end_frame = %s,
-                                    spin_type = coalesce(%s, spin_type)
-                   where id = %s""",
-                (label.start_frame, label.end_frame, label.spin_type, spin_id),
-            )
-            conn.execute(
-                """update videos set clip_quality = %s
-                   where id = (select video_id from spins where id = %s)""",
-                (label.clip_quality, spin_id),
-            )
-            if label.true_level is None:
-                # No level means no label; feature labels go with it (cascade).
-                conn.execute("delete from coach_labels where spin_id = %s", (spin_id,))
-            else:
+        try:
+            with conn.transaction():
                 conn.execute(
-                    """insert into coach_labels (spin_id, true_level, true_revolutions, notes)
-                       values (%s, %s, %s, %s)
-                       on conflict (spin_id) do update set
-                           true_level = excluded.true_level,
-                           true_revolutions = excluded.true_revolutions,
-                           notes = excluded.notes,
-                           labeled_at = now()""",
-                    (spin_id, label.true_level, label.true_revolutions, label.notes or None),
+                    """update spins set start_frame = %s, end_frame = %s,
+                                        spin_type = coalesce(%s, spin_type)
+                       where id = %s""",
+                    (label.start_frame, label.end_frame, label.spin_type, spin_id),
                 )
-                conn.execute("delete from coach_label_features where spin_id = %s", (spin_id,))
-                if chosen:
-                    conn.cursor().executemany(
-                        """insert into coach_label_features (spin_id, feature_code, count)
-                           values (%s, %s, %s)""",
-                        [(spin_id, code, n) for code, n in chosen.items()],
+                conn.execute(
+                    """update videos set clip_quality = %s
+                       where id = (select video_id from spins where id = %s)""",
+                    (label.clip_quality, spin_id),
+                )
+                if label.true_level is None:
+                    # No level means no label; feature labels go with it (cascade).
+                    conn.execute("delete from coach_labels where spin_id = %s", (spin_id,))
+                else:
+                    conn.execute(
+                        """insert into coach_labels (spin_id, true_level, attempted_level,
+                                                    true_revolutions, notes)
+                           values (%s, %s, %s, %s, %s)
+                           on conflict (spin_id) do update set
+                               true_level = excluded.true_level,
+                               attempted_level = excluded.attempted_level,
+                               true_revolutions = excluded.true_revolutions,
+                               notes = excluded.notes,
+                               labeled_at = now()""",
+                        (spin_id, label.true_level, label.attempted_level,
+                         label.true_revolutions, label.notes or None),
                     )
+                    conn.execute("delete from coach_label_features where spin_id = %s", (spin_id,))
+                    if chosen:
+                        conn.cursor().executemany(
+                            """insert into coach_label_features (spin_id, feature_code, count)
+                               values (%s, %s, %s)""",
+                            [(spin_id, code, n) for code, n in chosen.items()],
+                        )
+                # Position segments belong to the spin, not the level label,
+                # so they're kept even if the level is cleared.
+                if label.segments is not None:
+                    conn.execute("delete from coach_position_segments where spin_id = %s", (spin_id,))
+                    if label.segments:
+                        conn.cursor().executemany(
+                            """insert into coach_position_segments
+                                   (spin_id, position, variation, start_frame, end_frame, revolutions,
+                                    counted, fail_reason, note)
+                               values (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                            [(spin_id, g.position, (g.variation or "").strip() or None,
+                              g.start_frame, g.end_frame, g.revolutions,
+                              g.counted, g.fail_reason, (g.note or "").strip() or None)
+                             for g in label.segments],
+                        )
+        except psycopg.errors.ExclusionViolation:
+            raise HTTPException(400, "Two position segments overlap. Each frame can be in only one segment.")
     return {"ok": True}
 
 
