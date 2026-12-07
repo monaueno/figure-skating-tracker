@@ -122,25 +122,19 @@ create table spin_features (
 -- Rules, predictions, and ground truth
 -- ---------------------------------------------------------------------------
 
--- One row per rule set, so level_rules and predictions can both reference it.
+-- One row per rule set, so rule_parameters and predictions can both reference it.
 create table rule_versions (
     rule_version text primary key,
     created_at   timestamptz not null default now(),
     notes        text
 );
 
-create table level_rules (
-    id               bigint generated always as identity primary key,
-    rule_version     text not null references rule_versions (rule_version),
-    level            int  not null check (level between 0 and 4),
-    spin_type        text not null
-                     check (spin_type in ('upright', 'layback', 'camel', 'sit', 'combination')),
-    -- Must name a column in spin_features.
-    required_feature text not null
-                     check (required_feature in
-                         ('revolutions', 'position_changes', 'difficult_variations', 'speed_rpm')),
-    threshold        real not null,
-    unique (rule_version, spin_type, level, required_feature)
+create table rule_parameters (
+    rule_version text not null references rule_versions (rule_version) on delete cascade,
+    name         text not null,
+    value        real not null,
+    description  text not null,
+    primary key (rule_version, name)
 );
 
 create table predictions (
@@ -204,7 +198,9 @@ create table level_features (
     display_order         int  not null unique,
     -- How many of this feature can count in one spin (difficult variations: 2).
     max_per_spin          int  not null default 1 check (max_per_spin between 1 and 4),
-    qualifies_for_level_4 boolean not null default false
+    qualifies_for_level_4 boolean not null default false,
+    -- How the system checks this feature, or NULL if it can't yet.
+    detection             text
 );
 
 create table coach_label_features (
@@ -330,6 +326,27 @@ join coach_labels cl  on cl.spin_id = s.id
 where cl.true_revolutions is not null
   and sf.revolutions is not null;
 
+-- Latest prediction per spin next to the coach's true level.
+create view level_accuracy with (security_invoker = true) as
+select p.spin_id,
+       split_part(v.file_url, '/', 2) as file,
+       s.spin_type,
+       v.clip_quality,
+       p.rule_version,
+       p.model_version,
+       cl.true_level,
+       p.predicted_level,
+       p.predicted_level - cl.true_level as error,
+       (p.explanation ->> 'level_if_borderline_counts')::int as level_if_borderline_counts
+from (
+    select distinct on (spin_id) *
+    from predictions
+    order by spin_id, created_at desc
+) p
+join spins s         on s.id = p.spin_id
+join videos v        on v.id = s.video_id
+join coach_labels cl on cl.spin_id = p.spin_id;
+
 -- ---------------------------------------------------------------------------
 -- Row Level Security
 -- ---------------------------------------------------------------------------
@@ -345,11 +362,11 @@ alter table keypoints         enable row level security;
 alter table position_segments enable row level security;
 alter table spin_features     enable row level security;
 alter table rule_versions     enable row level security;
-alter table level_rules       enable row level security;
 alter table predictions       enable row level security;
 alter table coach_labels      enable row level security;
 alter table level_features    enable row level security;
 alter table coach_label_features enable row level security;
 alter table coach_position_segments enable row level security;
+alter table rule_parameters   enable row level security;
 
 commit;

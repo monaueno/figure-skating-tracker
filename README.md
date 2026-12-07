@@ -38,7 +38,7 @@ erDiagram
   SPINS ||--o{ PREDICTIONS : predicted
   SPINS ||--o| COACH_LABELS : "labeled by coach"
   SPINS ||--o| SPIN_EMBEDDINGS : "optional"
-  RULE_VERSIONS ||--o{ LEVEL_RULES : defines
+  RULE_VERSIONS ||--o{ RULE_PARAMETERS : "settings for"
   RULE_VERSIONS ||--o{ PREDICTIONS : "applied in"
   COACH_LABELS ||--o{ COACH_LABEL_FEATURES : "features present"
   LEVEL_FEATURES ||--o{ COACH_LABEL_FEATURES : "labeled as"
@@ -109,13 +109,11 @@ erDiagram
     timestamptz created_at
     text notes
   }
-  LEVEL_RULES {
-    bigint id PK
-    text rule_version FK
-    int level
-    text spin_type
-    text required_feature
-    real threshold
+  RULE_PARAMETERS {
+    text rule_version PK, FK
+    text name PK
+    real value
+    text description
   }
   PREDICTIONS {
     bigint id PK
@@ -152,6 +150,7 @@ erDiagram
     int display_order "UNIQUE"
     int max_per_spin
     bool qualifies_for_level_4
+    text detection "nullable"
   }
   COACH_LABEL_FEATURES {
     bigint spin_id PK, FK
@@ -172,7 +171,7 @@ erDiagram
 - Levels are stored as integers: 0 = Base, 1–4 = Level 1–4, enforced with CHECK constraints.
 - `level_features` holds the 15 ISU spin level features (2026-27). A level is the number of valid features, capped at 4, and Level 4 also needs a feature with `qualifies_for_level_4`. `coach_label_features` records which features the coach saw in each spin (difficult variations can count twice), so detection can be scored feature by feature, not just on the final level. `coach_labels.true_revolutions` is the coach's hand count, the ground truth for the revolution counter.
 - `predictions` can have many rows per spin (one per model and rule version). `coach_labels` has at most one true level per spin.
-- `level_rules` is a lookup table, versioned through `rule_versions`, so rules can change without redeploying code. Both `level_rules` and `predictions` reference `rule_versions`, so a prediction can't cite a rule set that doesn't exist.
+- Rules are versioned through `rule_versions`. Their settings (minimum revolutions, the borderline margin, 8 revolutions, the cap without a Level 4 qualifier) are rows in `rule_parameters`, so a rule change is a new rule version, not a code change; the counting logic is in `rules.py`. `level_features.detection` says how the system checks each feature, or is NULL if it can't yet. Both `rule_parameters` and `predictions` reference `rule_versions`, so a prediction can't cite a rule set that doesn't exist. (The original `level_rules` table stored a threshold per level, which doesn't match how levels are counted; it was dropped in migration 012.) The `level_accuracy` view puts each spin's latest prediction next to the coach's level.
 - Skaters are optional: a video can be analyzed without saying whose it is (`videos.skater_id` is nullable). Requiring them again is one migration once every video has a skater.
 - Clip quality has two parts: `videos.clip_quality` is the coach's rating (good, poor, unusable; empty = not reviewed), and the `spin_quality` view measures each spin from its keypoints (share of frames with a pose, skater size, skeleton jumps between frames, jitter) using `LAG` window functions. Unusable clips are kept but left out of accuracy. The view uses `security_invoker` so it obeys row level security.
 - `videos.crop_*` is an optional box (pixels) that pose estimation ran inside. MediaPipe shrinks the whole frame to about 256 px before finding people, so a skater filmed from far away is easily missed or confused with others; cropping to where the skater spins fixed this on test footage (pose found in 30% of frames uncropped, 98% cropped). Keypoints are still stored as fractions of the full frame, so cropped and uncropped clips are comparable, and reprocessing with a crop replaces only `keypoints`, keeping frames, windows and labels.
@@ -290,3 +289,15 @@ Tried and rejected: adding the hip line (noisier than the shoulders), and counti
 The detector agrees with the coach on whether a position was held 2 revolutions in 7 of 12 segments; 4 of the 5 disagreements are holds the coach counted as 2 and the detector measured at 1.6-1.9. Holds near 2 revolutions will be reported as borderline rather than forced into pass or fail.
 
 **Caveats.** The thresholds above were chosen while looking at these same spins, so these numbers are optimistic. Leave-one-out testing helps for the revolution counter; a held-out set of new clips is still needed for a fair final number. Sit is underrepresented (one labeled sit segment with poses, in one spin).
+
+**Levels** (`rules.py`, `predict.py`, rule version `isu-2026-27-v1`, model `rev-v2+pos-v2+var-v1`). The system checks two features: raised-leg difficult variations (free foot above the head for 2+ revolutions) and 8 revolutions. Holds within 0.25 revolutions of a threshold are borderline. Every explanation lists the features it can't check, so a prediction is a lower bound with reasons.
+
+| Result (11 spins) | |
+|---|---|
+| Exact level | 3 (5 if borderline holds count) |
+| Within one level | 6 |
+| Predicted too high | **0**: the prediction never overstated a level |
+| Raised-leg difficult variation | found in 6 of the coach's 8, no false alarms |
+| 8 revolutions | 0 of 3 (one borderline at 8.1; one in a sit variation the system can't see) |
+
+Most of the gap is features the system can't see. If the coach's uncheckable features (entrances, exit, edge, jump, difficult change of position) are added to what the system found, 5 of 11 levels match exactly; the remaining misses are other variation types (layback, layover, broken leg) and camel revolutions undercounted.

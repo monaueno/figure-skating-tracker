@@ -55,6 +55,8 @@ def measure(frames):
     hip_drop        vertical hip-to-skating-ankle distance, in leg lengths
                     (about 1 standing straight, about 0.5 with the thigh level: sit)
     torso_tilt      angle of the torso from vertical, degrees (0 upright, 90 flat)
+    foot_above_head how far the free ankle is above the nose, in leg lengths
+                    (> 0: raised-leg variations such as catch-foot or Biellmann)
     """
     # Leg length: the longest the skater's leg appears during the spin. A
     # frame's own leg can look short when it points toward the camera.
@@ -77,6 +79,7 @@ def measure(frames):
             "knee_above_hip": (hips[1] - j[f"{free}_knee"][1]) / leg,
             "hip_drop": (j[f"{skate}_ankle"][1] - hips[1]) / leg,
             "torso_tilt": math.degrees(math.atan2(abs(dx), dy)) if (dx or dy) else 0.0,
+            "foot_above_head": (j["nose"][1] - j[f"{free}_ankle"][1]) / leg,
         }
     return out
 
@@ -202,3 +205,25 @@ def revolutions_between(clock, start, end):
     if clock is None:
         return None
     return round(max(0.0, clock(end + 1) - clock(start)), 2)
+
+
+# ---------------------------------------------------------------------------
+# Difficult variations
+# ---------------------------------------------------------------------------
+
+VARIATION_VERSION = "var-v1"  # raised-leg variations only
+RAISED_LEG_GAP_FRAMES = 3     # brief dropouts inside a hold are bridged
+
+
+def raised_leg_holds(spin, clock):
+    """[(start_frame, end_frame, revolutions)] where the free foot is above the
+    head (catch-foot, Biellmann, I-position and similar raised-leg variations)."""
+    m = measure(spin["frames"])
+    runs = []
+    for n in range(spin["start_frame"], spin["end_frame"] + 1):
+        if n in m and m[n]["foot_above_head"] > 0:
+            if runs and n - runs[-1][1] <= RAISED_LEG_GAP_FRAMES + 1:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+    return [(a, b, revolutions_between(clock, a, b)) for a, b in runs]

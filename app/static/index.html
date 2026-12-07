@@ -68,8 +68,12 @@
   .compare .label { color: var(--ink-2); font-size: 12px; }
   .verdict { margin-top: 8px; font-weight: 600; }
   .verdict.match { color: var(--good); } .verdict.miss { color: var(--bad); }
-  pre.explain { white-space: pre-wrap; font-size: 12px; background: var(--bg); padding: 8px;
-                border-radius: 6px; margin: 8px 0 0; }
+  .explain-box { margin-top: 8px; font-size: 13px; }
+  .explain-box .summary { background: var(--bg); padding: 8px 10px; border-radius: 6px; }
+  .explain-box h3 { font-size: 12px; margin: 10px 0 3px; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+  .explain-box ul { margin: 0; padding-left: 18px; }
+  .explain-box li { margin: 2px 0; }
+  .explain-box .muted { color: var(--muted); font-size: 12px; }
 
   .field { margin-bottom: 14px; }
   .field > label, .field > .label { display: block; font-weight: 600; margin-bottom: 6px; }
@@ -532,7 +536,7 @@ function renderForm(keepStatus) {
       </div>
       ${pred == null ? `<div class="hint" style="margin-top:8px">Not predicted yet. Predictions appear here once the level rules (Day 7) write to the predictions table.</div>` : ""}
       ${verdict}
-      ${s.explanation ? `<pre class="explain"></pre>` : ""}
+      ${s.explanation ? `<div class="explain-box" id="explain"></div>` : ""}
     </div>
 
     <div class="field">
@@ -594,7 +598,7 @@ function renderForm(keepStatus) {
     ${oldStatus || `<span class="status"></span>`}
     ${truth != null ? `<div class="hint" style="margin-top:10px">To remove this label, click the selected level again, then save.</div>` : ""}`;
 
-  if (s.explanation) form.querySelector(".explain").textContent = JSON.stringify(s.explanation, null, 2);
+  if (s.explanation) renderExplanation(document.getElementById("explain"), s.explanation);
   renderSegments();
   document.getElementById("notes").value = draft.notes;
 
@@ -651,6 +655,23 @@ function renderForm(keepStatus) {
   document.getElementById("spin-type").onchange = (e) => { draft.spin_type = e.target.value; markDirty(); };
   if (draft.dirty && !keepStatus) showUnsaved();
   document.getElementById("save").onclick = save;
+}
+
+// ---------- prediction explanation ----------
+
+function renderExplanation(el, x) {
+  const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const list = (title, items, fmt) => items && items.length
+    ? `<h3>${title}</h3><ul>${items.map(i => `<li>${fmt(i)}</li>`).join("")}</ul>` : "";
+  el.innerHTML = `
+    <div class="summary">${esc(x.summary || "")}</div>
+    ${list("✓ Counted", x.counted, f => `<strong>${esc(f.name)}</strong>: ${esc(f.evidence)}`)}
+    ${list("? Borderline", x.borderline, f => `<strong>${esc(f.name)}</strong>: ${esc(f.evidence)}`)}
+    ${list("✗ Seen but not counted", x.not_counted, f => `<strong>${esc(f.name)}</strong>: ${esc(f.evidence)}`)}
+    ${list("Positions detected", x.positions, g => `${esc(g.position)}, frames ${esc(g.frames)}: ${g.revolutions == null ? "?" : esc(g.revolutions)} revolutions`)}
+    ${x.cap ? `<p class="muted">${esc(x.cap)}</p>` : ""}
+    ${x.not_checked && x.not_checked.length ? `<p class="muted">Not checked by the system yet: ${x.not_checked.map(esc).join(", ")}.</p>` : ""}
+    <p class="muted">Rules ${esc(x.rule_version || "")}</p>`;
 }
 
 // ---------- position segments ----------

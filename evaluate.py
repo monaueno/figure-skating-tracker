@@ -6,7 +6,8 @@ Usage:
 1. Total revolutions per spin vs. the coach's count (revolution_accuracy view).
 2. Positions and revolutions held in each of the coach's position segments,
    including whether both agree on the 2-revolution rule.
-Run compute_features.py first.
+3. Predicted levels vs. true levels, and each checked feature vs. the coach's.
+Run compute_features.py and predict.py first.
 """
 
 import os
@@ -73,6 +74,7 @@ def main():
             print(f"  {sid:>4} {f[:24]:24} {t:12} {q:9} {truth:>5g} {det:>8g} {err:>+6g}")
 
         evaluate_positions(conn)
+        evaluate_levels(conn)
 
 
 def evaluate_positions(conn):
@@ -124,6 +126,45 @@ def evaluate_positions(conn):
     if rev_errors:
         print(f"  Revolutions per segment: mean error {sum(rev_errors) / len(rev_errors):.2f} over {len(rev_errors)} segments")
         print(f"  Agrees with the coach on the {MIN_REVS_IN_POSITION}-revolution rule: {rule_agree}/{rule_total}")
+
+
+def evaluate_levels(conn):
+    rows = conn.execute(
+        """select spin_id, file, true_level, predicted_level, error, level_if_borderline_counts, rule_version, model_version
+           from level_accuracy where coalesce(clip_quality, 'good') <> 'unusable' order by spin_id"""
+    ).fetchall()
+    if not rows:
+        print("\nNo predictions yet. Run predict.py.")
+        return
+    name = lambda l: "Base" if l == 0 else f"L{l}"
+    exact = sum(r[4] == 0 for r in rows)
+    within = sum(abs(r[4]) <= 1 for r in rows)
+    under = sum(r[4] < 0 for r in rows)
+    print(f"\nLevels ({rows[0][6]}, {rows[0][7]}) vs. true levels, {len(rows)} spins")
+    print(f"  exact {exact} · within one level {within} · predicted too low {under} · too high {sum(r[4] > 0 for r in rows)}")
+    print(f"  {'spin':>4} {'file':22} {'true':>5} {'predicted':>9} {'if borderline counts':>21}")
+    for sid, f, t, p, e, pb, _, _ in rows:
+        print(f"  {sid:>4} {f[:22]:22} {name(t):>5} {name(p):>9} {name(pb) if pb != p else '':>21}")
+
+    # Feature by feature: does the system find a feature exactly when the coach marked it?
+    codes = [c for (c,) in conn.execute("select code from level_features where detection is not null order by display_order")]
+    for code in codes:
+        pairs = conn.execute(
+            """select la.spin_id,
+                      exists (select 1 from coach_label_features f where f.spin_id = la.spin_id and f.feature_code = %(c)s),
+                      exists (select 1 from predictions p, jsonb_array_elements(p.explanation -> 'counted') x
+                              where p.spin_id = la.spin_id and p.rule_version = la.rule_version
+                                and p.model_version = la.model_version and x ->> 'feature' = %(c)s),
+                      exists (select 1 from predictions p, jsonb_array_elements(p.explanation -> 'borderline') x
+                              where p.spin_id = la.spin_id and p.rule_version = la.rule_version
+                                and p.model_version = la.model_version and x ->> 'feature' = %(c)s)
+               from level_accuracy la where coalesce(la.clip_quality, 'good') <> 'unusable'""", {"c": code}).fetchall()
+        tp = sum(c and d for _, c, d, _ in pairs)
+        fp = sum(d and not c for _, c, d, _ in pairs)
+        fn = [sid for sid, c, d, b in pairs if c and not d]
+        bl = [sid for sid, c, d, b in pairs if b]
+        print(f"  {code}: coach marked {sum(c for _, c, _, _ in pairs)}, found {tp} of them, {fp} false alarms"
+              + (f"; missed in spins {fn}" if fn else "") + (f"; borderline in spins {bl}" if bl else ""))
 
 
 if __name__ == "__main__":
