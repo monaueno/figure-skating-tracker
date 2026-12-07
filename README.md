@@ -121,6 +121,7 @@ erDiagram
     text model_version
     text rule_version FK
     int predicted_level
+    bool assisted
     jsonb explanation
     timestamptz created_at
   }
@@ -301,3 +302,12 @@ The detector agrees with the coach on whether a position was held 2 revolutions 
 | 8 revolutions | 0 of 3 (one borderline at 8.1; one in a sit variation the system can't see) |
 
 Most of the gap is features the system can't see. If the coach's uncheckable features (entrances, exit, edge, jump, difficult change of position) are added to what the system found, 5 of 11 levels match exactly; the remaining misses are other variation types (layback, layover, broken leg) and camel revolutions undercounted.
+
+**Assisted levels.** Each spin also gets an assisted prediction: what the system detects, plus the features the coach confirmed that the system can't check (entrance, exit, edge, jump, difficult change of position, variation types it doesn't recognize). Coach confirmations also settle borderline calls; detectable features are never taken from the coach, the system has to measure them. Because this uses the coach's own feature labels, it measures how well the system handles the parts it does check, not an independent prediction.
+
+| Mode | Exact | Within one level | Too high |
+|---|---|---|---|
+| Automatic | 3 / 11 | 6 / 11 | 0 |
+| Assisted | **9 / 11** | **11 / 11** | 0 |
+
+Both assisted misses (spins 12 and 15) are the 8-revolutions feature, which the system measures itself: one is held in a sit variation it can't see, the other is a camel counted at 6.2 revolutions.

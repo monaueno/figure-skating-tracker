@@ -129,43 +129,53 @@ def evaluate_positions(conn):
 
 
 def evaluate_levels(conn):
-    rows = conn.execute(
-        """select spin_id, file, true_level, predicted_level, error, level_if_borderline_counts, rule_version, model_version
-           from level_accuracy where coalesce(clip_quality, 'good') <> 'unusable' order by spin_id"""
-    ).fetchall()
-    if not rows:
+    name = lambda l: "Base" if l == 0 else f"L{l}"
+    results = {}
+    for assisted in (False, True):
+        results[assisted] = conn.execute(
+            """select spin_id, file, true_level, predicted_level, error, level_if_borderline_counts, rule_version, model_version
+               from level_accuracy where assisted = %s and coalesce(clip_quality, 'good') <> 'unusable'
+               order by spin_id""", (assisted,)).fetchall()
+    auto, assisted = results[False], results[True]
+    if not auto:
         print("\nNo predictions yet. Run predict.py.")
         return
-    name = lambda l: "Base" if l == 0 else f"L{l}"
-    exact = sum(r[4] == 0 for r in rows)
-    within = sum(abs(r[4]) <= 1 for r in rows)
-    under = sum(r[4] < 0 for r in rows)
-    print(f"\nLevels ({rows[0][6]}, {rows[0][7]}) vs. true levels, {len(rows)} spins")
-    print(f"  exact {exact} · within one level {within} · predicted too low {under} · too high {sum(r[4] > 0 for r in rows)}")
-    print(f"  {'spin':>4} {'file':22} {'true':>5} {'predicted':>9} {'if borderline counts':>21}")
-    for sid, f, t, p, e, pb, _, _ in rows:
-        print(f"  {sid:>4} {f[:22]:22} {name(t):>5} {name(p):>9} {name(pb) if pb != p else '':>21}")
 
-    # Feature by feature: does the system find a feature exactly when the coach marked it?
+    print(f"\nLevels ({auto[0][6]}, {auto[0][7]}) vs. true levels, {len(auto)} spins")
+    print("  automatic = only what the system detects; assisted = plus features the coach confirmed")
+    for label, rows in (("automatic", auto), ("assisted", assisted)):
+        if not rows:
+            continue
+        errs = [r[4] for r in rows]
+        print(f"  {label:9}: exact {sum(e == 0 for e in errs)} · within one level {sum(abs(e) <= 1 for e in errs)}"
+              f" · too low {sum(e < 0 for e in errs)} · too high {sum(e > 0 for e in errs)}")
+    by_spin = {r[0]: r for r in assisted}
+    print(f"  {'spin':>4} {'file':22} {'true':>5} {'automatic':>10} {'assisted':>9}")
+    for sid, f, t, p, e, pb, _, _ in auto:
+        a = by_spin.get(sid)
+        auto_text = name(p) + (f" ({name(pb)}?)" if pb != p else "")
+        print(f"  {sid:>4} {f[:22]:22} {name(t):>5} {auto_text:>10} {name(a[3]) if a else '':>9}{'  ✓' if a and a[4] == 0 else ''}")
+
+    # Feature by feature (automatic only): does the system find a feature exactly when the coach marked it?
     codes = [c for (c,) in conn.execute("select code from level_features where detection is not null order by display_order")]
     for code in codes:
         pairs = conn.execute(
             """select la.spin_id,
                       exists (select 1 from coach_label_features f where f.spin_id = la.spin_id and f.feature_code = %(c)s),
                       exists (select 1 from predictions p, jsonb_array_elements(p.explanation -> 'counted') x
-                              where p.spin_id = la.spin_id and p.rule_version = la.rule_version
+                              where p.spin_id = la.spin_id and p.rule_version = la.rule_version and not p.assisted
                                 and p.model_version = la.model_version and x ->> 'feature' = %(c)s),
                       exists (select 1 from predictions p, jsonb_array_elements(p.explanation -> 'borderline') x
-                              where p.spin_id = la.spin_id and p.rule_version = la.rule_version
+                              where p.spin_id = la.spin_id and p.rule_version = la.rule_version and not p.assisted
                                 and p.model_version = la.model_version and x ->> 'feature' = %(c)s)
-               from level_accuracy la where coalesce(la.clip_quality, 'good') <> 'unusable'""", {"c": code}).fetchall()
+               from level_accuracy la
+               where not la.assisted and coalesce(la.clip_quality, 'good') <> 'unusable'""", {"c": code}).fetchall()
         tp = sum(c and d for _, c, d, _ in pairs)
         fp = sum(d and not c for _, c, d, _ in pairs)
         fn = [sid for sid, c, d, b in pairs if c and not d]
         bl = [sid for sid, c, d, b in pairs if b]
         print(f"  {code}: coach marked {sum(c for _, c, _, _ in pairs)}, found {tp} of them, {fp} false alarms"
               + (f"; missed in spins {fn}" if fn else "") + (f"; borderline in spins {bl}" if bl else ""))
-
 
 if __name__ == "__main__":
     main()

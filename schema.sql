@@ -145,8 +145,11 @@ create table predictions (
     predicted_level int    not null check (predicted_level between 0 and 4),
     explanation     jsonb  not null,
     created_at      timestamptz not null default now(),
+    -- false: only what the system detects. true: plus features the coach
+    -- confirmed that the system can't check.
+    assisted        boolean not null default false,
     -- Rerunning the same model + rules on a spin updates, not duplicates.
-    unique (spin_id, model_version, rule_version)
+    constraint predictions_one_per_version unique (spin_id, model_version, rule_version, assisted)
 );
 
 create table coach_labels (
@@ -326,12 +329,13 @@ join coach_labels cl  on cl.spin_id = s.id
 where cl.true_revolutions is not null
   and sf.revolutions is not null;
 
--- Latest prediction per spin next to the coach's true level.
+-- Latest automatic and assisted prediction per spin next to the coach's true level.
 create view level_accuracy with (security_invoker = true) as
 select p.spin_id,
        split_part(v.file_url, '/', 2) as file,
        s.spin_type,
        v.clip_quality,
+       p.assisted,
        p.rule_version,
        p.model_version,
        cl.true_level,
@@ -339,9 +343,9 @@ select p.spin_id,
        p.predicted_level - cl.true_level as error,
        (p.explanation ->> 'level_if_borderline_counts')::int as level_if_borderline_counts
 from (
-    select distinct on (spin_id) *
+    select distinct on (spin_id, assisted) *
     from predictions
-    order by spin_id, created_at desc
+    order by spin_id, assisted, created_at desc
 ) p
 join spins s         on s.id = p.spin_id
 join videos v        on v.id = s.video_id

@@ -6,6 +6,11 @@ rule means a new rule version, not a code change. The counting follows the ISU
 needs a qualifying feature, and at most 2 difficult variations count per spin.
 Only features with level_features.detection set are checked; the rest are
 listed as "not checked" in every explanation.
+
+Assisted mode adds features the coach confirmed: anything the system can't
+check, difficult variations of a type it doesn't recognize, and borderline
+calls the coach settled. Detectable features are never taken from the coach
+outright: the system has to measure them.
 """
 
 
@@ -22,6 +27,7 @@ def load_rules(conn, rule_version):
         "params": params,
         "names": {code: name for code, name, _, _ in features},
         "not_checked": [name for code, name, detection, _ in features if detection is None],
+        "uncheckable": {code for code, _, detection, _ in features if detection is None},
         "qualifiers": {code for code, _, _, q in features if q},
     }
 
@@ -39,15 +45,20 @@ def status(revs, threshold, margin):
 
 def level_from(features, rules):
     p = rules["params"]
-    level = min(len(features), int(p["max_level"]))
+    # Only so many difficult variations count in one spin.
+    dv = sum(f == "difficult_variation" for f in features)
+    n = len(features) - dv + min(dv, int(p["max_difficult_variations"]))
+    level = min(n, int(p["max_level"]))
     if level == int(p["max_level"]) and not any(f in rules["qualifiers"] for f in features):
         level = int(p["max_level_without_qualifier"])
     return level
 
 
-def judge(segments, raised_holds, rules):
+def judge(segments, raised_holds, rules, confirmed=None):
     """segments: [(position, start, end, revolutions)] from position_segments.
     raised_holds: [(start, end, revolutions)] from positions.raised_leg_holds.
+    confirmed: {feature_code: count} the coach marked, for an assisted
+    prediction; None for a fully automatic one.
     Returns (predicted_level, explanation dict)."""
     p = rules["params"]
     margin = p["borderline_margin"]
@@ -86,6 +97,22 @@ def judge(segments, raised_holds, rules):
         elif st == "borderline":
             borderline.append(("eight_revolutions", evidence + f" (needs {p['eight_revs']:g})"))
 
+    if confirmed is not None:
+        coach = "confirmed by the coach"
+        # Borderline calls the coach settled count.
+        for code, evidence in list(borderline):
+            if confirmed.get(code, 0) > 0:
+                borderline.remove((code, evidence))
+                counted.append((code, f"{evidence}: {coach}"))
+        # Difficult variations of types the system doesn't recognize.
+        detected_dv = sum(c == "difficult_variation" for c, _ in counted)
+        for _ in range(max(0, confirmed.get("difficult_variation", 0) - detected_dv)):
+            counted.append(("difficult_variation", f"a variation the system doesn't recognize, {coach}"))
+        # Features the system can't check at all.
+        for code, count in confirmed.items():
+            if code in rules["uncheckable"]:
+                counted.extend((code, coach) for _ in range(count))
+
     if valid == "short":
         level, level_if = 0, 0
         summary = f"No level: no basic position was held {need:g} revolutions."
@@ -94,6 +121,8 @@ def judge(segments, raised_holds, rules):
         level = level_from(codes, rules)
         level_if = level_from(codes + [c for c, _ in borderline], rules)
         found = "; ".join(f"{names[c].lower()}: {e}" for c, e in counted) or "no checkable features found"
+        if confirmed is not None:
+            found = "Assisted. " + found
         summary = f"{'Base' if level == 0 else f'Level {level}'}: {found}."
         if borderline:
             summary += f" Borderline: {'; '.join(f'{names[c].lower()}: {e}' for c, e in borderline)}" \
@@ -104,6 +133,7 @@ def judge(segments, raised_holds, rules):
     explanation = {
         "summary": summary,
         "rule_version": rules["version"],
+        "assisted": confirmed is not None,
         "valid": valid != "short",
         "counted": [{"feature": c, "name": names[c], "evidence": e} for c, e in counted],
         "borderline": [{"feature": c, "name": names[c], "evidence": e} for c, e in borderline],

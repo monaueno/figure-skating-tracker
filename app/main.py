@@ -98,7 +98,8 @@ def spins():
                    cl.true_level, cl.attempted_level, cl.true_revolutions, cl.notes, cl.labeled_at,
                    coalesce(lf.features, '{}'::json) as features,
                    coalesce(seg.segments, '[]'::json) as segments,
-                   p.predicted_level, p.explanation, p.model_version, p.rule_version
+                   p.predicted_level, p.explanation, p.model_version, p.rule_version,
+                   pa.predicted_level as assisted_level, pa.explanation as assisted_explanation
             from spins s
             join videos v on v.id = s.video_id
             left join spin_quality q on q.spin_id = s.id
@@ -117,9 +118,14 @@ def spins():
             ) seg on true
             left join lateral (
                 select predicted_level, explanation, model_version, rule_version
-                from predictions where spin_id = s.id
+                from predictions where spin_id = s.id and not assisted
                 order by created_at desc limit 1
             ) p on true
+            left join lateral (
+                select predicted_level, explanation
+                from predictions where spin_id = s.id and assisted
+                order by created_at desc limit 1
+            ) pa on true
             order by s.id
             """
         ).fetchall()

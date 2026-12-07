@@ -248,9 +248,10 @@ function renderSummary() {
   const unusable = spins.filter(s => s.clip_quality === "unusable").length;
   const both = labeled.filter(s => s.predicted_level != null && s.clip_quality !== "unusable");
   const correct = both.filter(s => s.predicted_level === s.true_level).length;
+  const assisted = both.filter(s => s.assisted_level === s.true_level).length;
   let text = `${spins.length} spins · ${labeled.length} labeled`;
   if (unusable) text += ` · ${unusable} unusable`;
-  text += both.length ? ` · ${correct}/${both.length} predictions correct` + (unusable ? " (usable clips)" : "")
+  text += both.length ? ` · correct: automatic ${correct}/${both.length}, assisted ${assisted}/${both.length}` + (unusable ? " (usable clips)" : "")
                       : " · no predictions yet";
   document.getElementById("summary").textContent = text;
 }
@@ -269,7 +270,8 @@ function renderList() {
       <div class="file"></div>
       <div class="chips">
         <span class="chip">True ${short(s.true_level)}</span>
-        <span class="chip ${predClass}">Pred ${short(s.predicted_level)}</span>
+        <span class="chip ${predClass}" title="automatic prediction">Auto ${short(s.predicted_level)}</span>
+        ${s.assisted_level != null ? `<span class="chip ${s.true_level == null ? "" : s.assisted_level === s.true_level ? "match" : "miss"}" title="assisted: plus features you confirmed">Asst ${short(s.assisted_level)}</span>` : ""}
         ${s.clip_quality ? `<span class="chip ${s.clip_quality === "good" ? "" : "warn"}">${QUALITY_NAMES[s.clip_quality]}</span>`
           : qualityChecks(s).some(c => c.warn) ? `<span class="chip warn">⚠ check</span>` : ""}
       </div>`;
@@ -530,13 +532,16 @@ function renderForm(keepStatus) {
 
     <div class="card">
       <h2>True vs predicted</h2>
-      <div class="compare">
+      <div class="compare" style="grid-template-columns: 1fr 1fr 1fr">
         <div><div class="label">Your level</div><div class="big">${truth == null ? "—" : LEVEL_NAMES[truth]}</div></div>
-        <div><div class="label">Predicted</div><div class="big">${pred == null ? "—" : LEVEL_NAMES[pred]}</div></div>
+        <div><div class="label">Automatic</div><div class="big">${pred == null ? "—" : LEVEL_NAMES[pred]}</div></div>
+        <div><div class="label" title="what the system detects plus the features you ticked that it can't check">Assisted</div>
+             <div class="big">${s.assisted_level == null ? "—" : LEVEL_NAMES[s.assisted_level]}</div></div>
       </div>
       ${pred == null ? `<div class="hint" style="margin-top:8px">Not predicted yet. Predictions appear here once the level rules (Day 7) write to the predictions table.</div>` : ""}
       ${verdict}
-      ${s.explanation ? `<div class="explain-box" id="explain"></div>` : ""}
+      ${s.explanation ? `<h3 style="margin:10px 0 0;font-size:12px;color:var(--ink-2)">AUTOMATIC</h3><div class="explain-box" id="explain"></div>` : ""}
+      ${s.assisted_explanation ? `<details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px">Assisted explanation</summary><div class="explain-box" id="explain-assisted"></div></details>` : ""}
     </div>
 
     <div class="field">
@@ -599,6 +604,7 @@ function renderForm(keepStatus) {
     ${truth != null ? `<div class="hint" style="margin-top:10px">To remove this label, click the selected level again, then save.</div>` : ""}`;
 
   if (s.explanation) renderExplanation(document.getElementById("explain"), s.explanation);
+  if (s.assisted_explanation) renderExplanation(document.getElementById("explain-assisted"), s.assisted_explanation);
   renderSegments();
   document.getElementById("notes").value = draft.notes;
 
