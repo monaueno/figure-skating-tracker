@@ -163,6 +163,7 @@
 <body>
 <header>
   <h1>Spin Labeler</h1>
+  <a href="/results" style="color:var(--accent);font-weight:600;text-decoration:none">Results →</a>
   <span class="summary" id="summary"></span>
 </header>
 <div class="layout">
@@ -1071,8 +1072,8 @@ document.addEventListener("drop", (e) => {
       `<div class="empty">No spins loaded yet. Run extract_pose.py and load_pose.py on a clip first.</div>`;
     return;
   }
-  let last = null;
-  try { last = Number(localStorage.getItem("spin-labeler:last")); } catch {}
+  let last = Number(new URLSearchParams(location.search).get("spin")) || null;
+  if (last == null) try { last = Number(localStorage.getItem("spin-labeler:last")); } catch {}
   select(spins.some(s => s.id === last) ? last : spins[0].id);
 })();
 </script>

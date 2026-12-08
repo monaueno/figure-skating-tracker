@@ -383,6 +383,8 @@ One INSERT per row pays a network round trip per row (3,861 x 31 ms ≈ 2 minute
 .venv/bin/python worker.py                  # in a second terminal: processes queued videos
 ```
 
+The **Results** page (http://127.0.0.1:8000/results) shows level, revolution and position accuracy for the tuning and held-out sets, the database benchmarks, and the job queue live, all read from the database views.
+
 Uploading a video (or clicking Process on files already in `videos/`) only inserts a `queued` row in `jobs` and returns; the page shows live status. `worker.py` claims the oldest queued job, runs pose estimation, loading, features and predictions, and marks the job `done` (with the new spin) or `failed` (with the error). A new video appears on the page with its predicted level.
 
 Workers claim jobs with one atomic statement:

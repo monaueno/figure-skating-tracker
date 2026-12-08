@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spin Level Results</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #161615; --ink-2: #55544f; --muted: #8a8882;
+    --line: #e3e2dd; --tuning: #2a78d6; --heldout: #eb6834; --accent-soft: #e7f0fb;
+    --good: #0c7d0c; --good-soft: #e5f4e5; --bad: #c03434; --bad-soft: #fbe9e9; --track: #eeede9;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121211; --panel: #1c1c1b; --ink: #f3f3f1; --ink-2: #c3c2b7; --muted: #8a8882;
+      --line: #33332f; --tuning: #5598e7; --heldout: #ec835a; --accent-soft: #1c2d43;
+      --good: #4cc44c; --good-soft: #17301a; --bad: #ee6b6b; --bad-soft: #3a1c1c; --track: #2a2a28;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 18px; padding: 14px 24px;
+           border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; }
+  header nav a { color: var(--ink-2); text-decoration: none; margin-right: 14px; }
+  header nav a.on { color: var(--ink); font-weight: 600; }
+  header .versions { margin-left: auto; color: var(--muted); font-size: 12px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 60px; }
+  section { margin-bottom: 34px; }
+  h2 { font-size: 18px; margin: 0 0 4px; }
+  .lede { color: var(--ink-2); margin: 0 0 14px; max-width: 760px; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+  .tile .label { color: var(--ink-2); font-size: 12px; }
+  .tile .value { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tile .sub { color: var(--muted); font-size: 12px; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-top: 12px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--ink-2); font-weight: 600; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; font-weight: 600; }
+  .tag.tuning { background: var(--accent-soft); color: var(--tuning); }
+  .tag.heldout { background: var(--bad-soft); color: var(--heldout); }
+  .lvl { display: inline-block; min-width: 46px; text-align: center; padding: 1px 6px; border-radius: 6px; }
+  .lvl.match { background: var(--good-soft); color: var(--good); font-weight: 600; }
+  .lvl.miss { background: var(--bad-soft); color: var(--bad); }
+  .muted { color: var(--muted); }
+
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink-2); margin-bottom: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+  /* diverging error bars around zero */
+  .diverge { position: relative; height: 14px; width: 220px; background: var(--track); border-radius: 3px; }
+  .diverge .zero { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+  .diverge .bar { position: absolute; top: 3px; height: 8px; border-radius: 2px; }
+
+  /* horizontal bars (log scale for timings) */
+  .hbar { display: grid; grid-template-columns: 200px 1fr 90px 110px; gap: 8px; align-items: center; margin: 4px 0; }
+  .hbar .speed { font-size: 12px; font-weight: 600; color: var(--good); }
+  .hbar .track { background: var(--track); height: 12px; border-radius: 3px; position: relative; }
+  .hbar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+  .hbar .val { font-variant-numeric: tabular-nums; text-align: right; font-size: 13px; }
+  .hbar .name { font-size: 13px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bench-group { margin-bottom: 14px; }
+  .bench-group h3 { font-size: 13px; margin: 0 0 4px; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } .hbar { grid-template-columns: 110px 1fr 70px 80px; } }
+  .confusion td.hit { background: var(--good-soft); color: var(--good); font-weight: 600; }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+  ul.plain { margin: 6px 0 0; padding-left: 18px; }
+  main a { color: var(--tuning); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Figure Skating Spin Level Detector</h1>
+  <nav><a href="/">Labeler</a><a href="/results" class="on">Results</a></nav>
+  <span class="versions" id="versions"></span>
+</header>
+<main>
+  <section>
+    <div class="tiles" id="tiles"><div class="tile"><div class="label">Loading…</div></div></div>
+  </section>
+
+  <section>
+    <h2>Levels</h2>
+    <p class="lede"><strong>Automatic</strong> counts only the features the system can detect, so it is a lower bound.
+      <strong>Assisted</strong> adds the features the coach confirmed that the system can't check yet (entrances, exits, edges, other variation types).
+      <span class="tag tuning">tuning</span> spins were used to develop the system; <span class="tag heldout">held-out</span> spins were run once, untouched.</p>
+    <div class="card"><table id="level-summary"></table></div>
+    <div class="card"><table id="level-table"></table></div>
+  </section>
+
+  <section>
+    <h2>Revolutions</h2>
+    <p class="lede">Total revolutions counted from the shoulder rotation signal vs. the coach's hand count. Bars show the error: right = counted too many, left = too few.</p>
+    <div class="tiles" id="rev-tiles"></div>
+    <div class="card"><table id="rev-table"></table></div>
+  </section>
+
+  <section>
+    <h2>Positions</h2>
+    <p class="lede">Each frame classified as upright, sit or camel from the ISU definitions (thigh level with the ice = sit; torso near horizontal with the free knee at hip height = camel).
+      Compared frame by frame with the coach's position segments.</p>
+    <div class="grid2" id="confusion"></div>
+  </section>
+
+  <section>
+    <h2>Database performance</h2>
+    <p class="lede">EXPLAIN ANALYZE on a benchmark copy with about 1 million keypoints (log scale). Production uses stage B: the indexes created by its unique constraints.</p>
+    <div class="card">
+      <div class="legend" id="bench-legend"></div>
+      <div id="index-bench"></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 6px;font-size:13px">Loading one spin's keypoints from a laptop (log scale)</h3>
+      <div id="copy-bench"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Job queue <span class="muted" style="font-size:13px;font-weight:400">live</span></h2>
+    <p class="lede">Uploads become rows in <code>jobs</code>; <code>worker.py</code> processes claim them with
+      <code>FOR UPDATE SKIP LOCKED</code>, so several workers can run at once without taking the same video.</p>
+    <div class="tiles" id="job-tiles"></div>
+    <div class="card"><table id="job-table"></table></div>
+  </section>
+
+  <section>
+    <h2>What the system checks</h2>
+    <div class="grid2">
+      <div class="card">
+        <strong>Checked automatically</strong>
+        <ul class="plain" id="checked"></ul>
+        <div style="margin-top:10px"><strong>Rule settings</strong> <span class="muted" id="rule-version"></span></div>
+        <table id="rules" style="margin-top:6px"></table>
+      </div>
+      <div class="card">
+        <strong>Not checked yet</strong> <span class="muted">(coach confirms these in assisted mode)</span>
+        <ul class="plain" id="not-checked"></ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const lvl = (l) => l == null ? "—" : (l === 0 ? "Base" : "L" + l);
+const DS = { tuning: "Tuning", heldout: "Held-out" };
+const COLOR = { tuning: "var(--tuning)", heldout: "var(--heldout)" };
+const tag = (ds) => `<span class="tag ${ds}">${ds === "heldout" ? "held-out" : "tuning"}</span>`;
+const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
+// Long names lose their middle, so clips with the same prefix stay distinguishable.
+const short = (name, n = 28) => name.length <= n ? name : name.slice(0, n - 13) + "…" + name.slice(-12);
+const clip = (name) => `<span title="${esc(name)}">${esc(short(name))}</span>`;
+
+function tile(label, value, sub) {
+  return `<div class="tile"><div class="label">${esc(label)}</div><div class="value">${value}</div><div class="sub">${sub || ""}</div></div>`;
+}
+
+function levelStats(rows) {
+  const n = rows.length;
+  return {
+    n,
+    exact: rows.filter(r => r.error === 0).length,
+    within: rows.filter(r => Math.abs(r.error) <= 1).length,
+    high: rows.filter(r => r.error > 0).length,
+  };
+}
+
+function render(d) {
+  const t = d.totals;
+  const sets = ["tuning", "heldout"].filter(ds => d.levels.some(r => r.dataset === ds));
+  const lv = (ds, assisted) => levelStats(d.levels.filter(r => r.dataset === ds && r.assisted === assisted));
+  const revErr = (ds) => {
+    const rows = d.revolutions.filter(r => r.dataset === ds);
+    return rows.length ? rows.reduce((s, r) => s + Math.abs(r.error), 0) / rows.length : null;
+  };
+  const posAcc = (ds) => {
+    const rows = d.positions.filter(r => r.dataset === ds);
+    const total = rows.reduce((s, r) => s + r.frames, 0);
+    return [rows.filter(r => r.truth === r.detected).reduce((s, r) => s + r.frames, 0), total];
+  };
+  const any = d.levels[0];
+  document.getElementById("versions").textContent = any ? `model ${any.model_version} · rules ${any.rule_version}` : "";
+
+  // ---- headline tiles
+  const aT = lv("tuning", true), aH = lv("heldout", true);
+  const [pT, pTn] = posAcc("tuning"), [pH, pHn] = posAcc("heldout");
+  document.getElementById("tiles").innerHTML = [
+    tile("Spins labeled", t.labeled, `${t.segments} position segments`),
+    tile("Keypoints stored", t.keypoints.toLocaleString(), `${t.frames.toLocaleString()} frames · ${t.db_size}`),
+    tile("Assisted level exact", `${aT.exact}/${aT.n}`, `tuning · held-out ${aH.n ? aH.exact + "/" + aH.n : "—"}`),
+    tile("Never predicted too high", `${d.levels.filter(r => r.error > 0).length === 0 ? "✓" : "✗"}`, "automatic and assisted"),
+    tile("Revolution error", revErr("tuning")?.toFixed(2) ?? "—", `mean per spin · held-out ${revErr("heldout")?.toFixed(2) ?? "—"}`),
+    tile("Position frames correct", pct(pT, pTn), `tuning · held-out ${pct(pH, pHn)}`),
+  ].join("");
+
+  // ---- level summary
+  let s = `<tr><th>Set</th><th>Mode</th><th class="num">Spins</th><th class="num">Exact</th><th class="num">Within one level</th><th class="num">Too high</th></tr>`;
+  for (const ds of sets) for (const assisted of [false, true]) {
+    const x = lv(ds, assisted);
+    s += `<tr><td>${tag(ds)}</td><td>${assisted ? "Assisted" : "Automatic"}</td><td class="num">${x.n}</td>
+          <td class="num"><strong>${x.exact}</strong> (${pct(x.exact, x.n)})</td><td class="num">${x.within} (${pct(x.within, x.n)})</td>
+          <td class="num">${x.high}</td></tr>`;
+  }
+  document.getElementById("level-summary").innerHTML = s;
+
+  // ---- per-spin levels
+  const bySpin = {};
+  for (const r of d.levels) (bySpin[r.spin_id] ??= { ...r })[r.assisted ? "asst" : "auto"] = r;
+  const cell = (r) => r ? `<span class="lvl ${r.error === 0 ? "match" : "miss"}">${lvl(r.predicted_level)}</span>` +
+    (r.level_if_borderline_counts != null && r.level_if_borderline_counts !== r.predicted_level && !r.assisted
+      ? ` <span class="muted" title="if the borderline hold counts">(${lvl(r.level_if_borderline_counts)}?)</span>` : "") : "—";
+  let lt = `<tr><th>Spin</th><th>Clip</th><th>Type</th><th>Set</th><th>Coach</th><th>Automatic</th><th>Assisted</th></tr>`;
+  for (const r of Object.values(bySpin)) {
+    lt += `<tr><td><a href="/?spin=${r.spin_id}" title="open in the labeler">${r.spin_id}</a></td><td>${clip(r.file)}</td><td>${esc(r.spin_type)}</td>
+           <td>${tag(r.dataset)}</td><td><strong>${lvl(r.true_level)}</strong></td><td>${cell(r.auto)}</td><td>${cell(r.asst)}</td></tr>`;
+  }
+  document.getElementById("level-table").innerHTML = lt;
+
+  // ---- revolutions
+  document.getElementById("rev-tiles").innerHTML = sets.map(ds => {
+    const rows = d.revolutions.filter(r => r.dataset === ds);
+    const within = rows.filter(r => Math.abs(r.error) <= 1).length;
+    return tile(`${DS[ds]} · mean error`, revErr(ds)?.toFixed(2) ?? "—", `revolutions per spin · within ±1: ${within}/${rows.length}`);
+  }).join("");
+  const maxErr = Math.max(4, ...d.revolutions.map(r => Math.abs(r.error)));
+  let rt = `<tr><th>Spin</th><th>Clip</th><th>Set</th><th class="num">Coach</th><th class="num">Detected</th><th class="num">Error</th><th>−${maxErr} … +${maxErr}</th></tr>`;
+  for (const r of d.revolutions) {
+    const w = Math.abs(r.error) / maxErr * 50;
+    const left = r.error < 0 ? 50 - w : 50;
+    rt += `<tr><td><a href="/?spin=${r.spin_id}">${r.spin_id}</a></td><td>${clip(r.file)}</td><td>${tag(r.dataset)}</td>
+           <td class="num">${r.true_revolutions}</td><td class="num">${r.detected_revolutions}</td>
+           <td class="num">${r.error > 0 ? "+" : ""}${r.error}</td>
+           <td><div class="diverge" title="${r.error > 0 ? "counted too many" : r.error < 0 ? "counted too few" : "exact"}"><div class="zero"></div>
+             <div class="bar" style="left:${left}%;width:${Math.max(w, r.error === 0 ? 0 : 1)}%;background:${COLOR[r.dataset]}"></div></div></td></tr>`;
+  }
+  document.getElementById("rev-table").innerHTML = rt;
+
+  // ---- position confusion matrices
+  const P = ["upright", "sit", "camel"];
+  document.getElementById("confusion").innerHTML = sets.map(ds => {
+    const rows = d.positions.filter(r => r.dataset === ds);
+    const get = (a, b) => rows.filter(r => r.truth === a && r.detected === b).reduce((s, r) => s + r.frames, 0);
+    const [hit, n] = posAcc(ds);
+    let h = `<div class="card"><strong>${DS[ds]}</strong> ${tag(ds)} <span class="muted">· ${pct(hit, n)} of ${n.toLocaleString()} labeled frames correct</span>
+      <table class="confusion" style="margin-top:8px"><tr><th>Coach ↓ / detected →</th>${P.map(p => `<th class="num">${p}</th>`).join("")}<th class="num">correct</th></tr>`;
+    for (const a of P) {
+      const row = P.map(b => get(a, b));
+      const total = row.reduce((x, y) => x + y, 0);
+      if (!total) continue;
+      h += `<tr><td>${a}</td>${row.map((v, i) => `<td class="num ${P[i] === a && v ? "hit" : ""}">${v || ""}</td>`).join("")}
+            <td class="num">${pct(row[P.indexOf(a)], total)}</td></tr>`;
+    }
+    return h + `</table></div>`;
+  }).join("");
+
+  // ---- benchmarks (log scale)
+  const stageColor = { A: "var(--muted)", B: "var(--tuning)", C: "var(--heldout)" };
+  const stageName = { A: "primary keys only", B: "production indexes", C: "+ covering index" };
+  document.getElementById("bench-legend").innerHTML = Object.keys(stageName)
+    .map(k => `<span><i style="background:${stageColor[k]}"></i>${k}: ${stageName[k]}</span>`).join("");
+  const logW = (ms, max) => Math.max(2, Math.log10(Math.max(ms, 1)) / Math.log10(max) * 100);
+  const idx = d.index_benchmark.map(r => ({ stage: r["Stage"][0], query: r["Query"], ms: parseFloat(r["Time (ms)"].replace(/,/g, "")) }));
+  const maxMs = Math.max(...idx.map(r => r.ms), 10);
+  const queries = [...new Set(idx.map(r => r.query))];
+  const fmtMs = (ms) => ms >= 1000 ? (ms / 1000).toFixed(1) + " s" : ms.toFixed(ms < 10 ? 1 : 0) + " ms";
+  const vsA = (r) => {
+    const a = idx.find(x => x.query === r.query && x.stage === "A");
+    if (!a || r.stage === "A") return "";
+    const k = a.ms / r.ms;
+    return k >= 1.5 ? `${k >= 10 ? Math.round(k) : k.toFixed(1)}× faster` :
+           k <= 0.85 ? `<span style="color:var(--bad)">${(1 / k).toFixed(1)}× slower</span>` : "about the same";
+  };
+  document.getElementById("index-bench").innerHTML = queries.map(q => `
+    <div class="bench-group"><h3>${esc(q)}</h3>${idx.filter(r => r.query === q).map(r => `
+      <div class="hbar"><span class="name">${r.stage}: ${stageName[r.stage]}</span>
+        <div class="track"><div class="fill" style="width:${logW(r.ms, maxMs)}%;background:${stageColor[r.stage]}"></div></div>
+        <span class="val">${fmtMs(r.ms)}</span><span class="speed">${vsA(r)}</span></div>`).join("")}</div>`).join("") ||
+    `<p class="muted">Run benchmarks/run_benchmarks.py to fill this in.</p>`;
+  const cp = d.copy_benchmark.map(r => ({ name: r["Method"].replace(/^\d+\.\s*/, ""), s: parseFloat(r["Time"]), x: r["vs. COPY"] }));
+  const maxS = Math.max(...cp.map(r => r.s * 1000), 10);
+  document.getElementById("copy-bench").innerHTML = cp.map(r => `
+    <div class="hbar"><span class="name">${esc(r.name)}</span>
+      <div class="track"><div class="fill" style="width:${logW(r.s * 1000, maxS)}%;background:${r.name.startsWith("COPY") ? "var(--tuning)" : "var(--muted)"}"></div></div>
+      <span class="val">${r.s >= 10 ? r.s.toFixed(0) : r.s.toFixed(2)} s</span>
+      <span class="speed" style="color:${r.name.startsWith("COPY") ? "var(--good)" : "var(--ink-2)"}">${r.name.startsWith("COPY") ? "fastest" : esc(r.x) + " slower"}</span></div>`).join("") ||
+    `<p class="muted">Run benchmarks/copy_vs_insert.py to fill this in.</p>`;
+
+  // ---- what's checked
+  document.getElementById("checked").innerHTML = d.checked_features.map(f => `<li><strong>${esc(f.name)}</strong>: ${esc(f.detection)}</li>`).join("");
+  document.getElementById("not-checked").innerHTML = d.not_checked.map(n => `<li>${esc(n)}</li>`).join("");
+  document.getElementById("rule-version").textContent = any ? any.rule_version : "";
+  document.getElementById("rules").innerHTML = d.rules.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${r.value}</td><td class="muted" style="white-space:normal">${esc(r.description)}</td></tr>`).join("");
+}
+
+// ---- live job queue
+const STATUS_COLOR = { queued: "var(--muted)", running: "var(--tuning)", done: "var(--good)", failed: "var(--bad)" };
+async function refreshJobs() {
+  try {
+    const jobs = await (await fetch("/api/jobs")).json();
+    const count = (s) => jobs.filter(j => j.status === s).length;
+    const workers = new Set(jobs.filter(j => j.worker).map(j => j.worker));
+    document.getElementById("job-tiles").innerHTML =
+      ["queued", "running", "done", "failed"].map(s => tile(s[0].toUpperCase() + s.slice(1), count(s), "of the last 20 jobs")).join("") +
+      tile("Workers seen", workers.size, [...workers].slice(0, 3).map(esc).join(", "));
+    document.getElementById("job-table").innerHTML = jobs.length
+      ? `<tr><th>Job</th><th>Clip</th><th>Status</th><th>Worker</th><th class="num">Seconds</th><th>Result</th></tr>` +
+        jobs.slice(0, 10).map(j => `<tr><td>${j.id}</td><td>${esc(j.file)}</td>
+          <td><span class="status-dot" style="background:${STATUS_COLOR[j.status]}"></span>${j.status}</td>
+          <td>${esc(j.worker || "—")}</td><td class="num">${j.started_at ? Math.round(j.seconds) : ""}</td>
+          <td>${j.spin_id ? "spin " + j.spin_id : j.error ? `<span style="color:var(--bad)">${esc(j.error.slice(0, 60))}</span>` : ""}</td></tr>`).join("")
+      : `<tr><td class="muted">No jobs yet. Upload a video on the Labeler page with worker.py running.</td></tr>`;
+  } catch { /* server restarting; try again */ }
+}
+
+(async function init() {
+  try {
+    render(await (await fetch("/api/results")).json());
+  } catch (err) {
+    document.getElementById("tiles").innerHTML = `<div class="tile"><div class="label">Couldn't load results: ${esc(err.message)}</div></div>`;
+  }
+  refreshJobs();
+  setInterval(refreshJobs, 3000);
+})();
+</script>
+</body>
+</html>

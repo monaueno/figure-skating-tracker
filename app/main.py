@@ -433,3 +433,85 @@ def reprocess_with_crop(spin_id: int, body: CropIn):
     predict(spin_id, log=lambda *_: None)
 
     return {"frames": result["frames"], "frames_without_pose": len(result["missing"])}
+
+
+# ---------------------------------------------------------------------------
+# Results dashboard
+# ---------------------------------------------------------------------------
+
+@app.get("/results")
+def results_page():
+    return FileResponse(STATIC / "results.html")
+
+
+def markdown_table(path):
+    """Rows of the first markdown table in a benchmarks/results file."""
+    if not path.exists():
+        return []
+    rows = [line.strip().strip("|").split("|") for line in path.read_text().splitlines()
+            if line.startswith("|") and not line.startswith("|---")]
+    header, *body = [[c.strip() for c in r] for r in rows] or [[]]
+    return [dict(zip(header, r)) for r in body]
+
+
+@app.get("/api/results")
+def results():
+    """Everything the results page shows, read live from the database views."""
+    with connect() as conn:
+        totals = conn.execute(
+            """select (select count(*) from videos) as videos,
+                      (select count(*) from spins) as spins,
+                      (select count(*) from frames) as frames,
+                      (select count(*) from keypoints) as keypoints,
+                      (select count(*) from coach_labels) as labeled,
+                      (select count(*) from coach_position_segments) as segments,
+                      (select count(*) from predictions) as predictions,
+                      pg_size_pretty(pg_database_size(current_database())) as db_size"""
+        ).fetchone()
+
+        levels = conn.execute(
+            """select spin_id, file, spin_type, dataset, assisted, true_level, predicted_level, error,
+                      level_if_borderline_counts, rule_version, model_version
+               from level_accuracy where coalesce(clip_quality, 'good') <> 'unusable'
+               order by dataset desc, spin_id, assisted"""
+        ).fetchall()
+
+        revolutions = conn.execute(
+            """select spin_id, file, spin_type, dataset, true_revolutions, detected_revolutions, error, feature_version
+               from revolution_accuracy where coalesce(clip_quality, 'good') <> 'unusable'
+               order by dataset desc, spin_id"""
+        ).fetchall()
+
+        # Per labeled frame: the coach's position vs. the detected one.
+        positions = conn.execute(
+            """select v.dataset,
+                      case g.position when 'layback' then 'upright' else g.position end as truth,
+                      coalesce(f.position, 'none') as detected,
+                      count(*) as frames
+               from coach_position_segments g
+               join spins s  on s.id = g.spin_id
+               join videos v on v.id = s.video_id
+               join frames f on f.spin_id = g.spin_id and f.frame_no between g.start_frame and g.end_frame
+               where g.position <> 'transition' and coalesce(v.clip_quality, 'good') <> 'unusable'
+               group by 1, 2, 3"""
+        ).fetchall()
+
+        not_checked = [r["name"] for r in conn.execute(
+            "select name from level_features where detection is null order by display_order")]
+        checked = conn.execute(
+            "select name, detection from level_features where detection is not null order by display_order").fetchall()
+        rules = conn.execute(
+            "select name, value, description from rule_parameters order by name").fetchall()
+
+    bench = ROOT / "benchmarks" / "results"
+    return {
+        "totals": totals,
+        "levels": levels,
+        "revolutions": revolutions,
+        "positions": positions,
+        "checked_features": checked,
+        "not_checked": not_checked,
+        "rules": rules,
+        "index_benchmark": markdown_table(bench / "index_stages.md"),
+        "copy_benchmark": markdown_table(bench / "copy_vs_insert.md"),
+    }
