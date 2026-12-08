@@ -24,19 +24,15 @@ import rules
 DEFAULT_RULES = "isu-2026-27-v1"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--rules", default=DEFAULT_RULES, help="rule version")
-    parser.add_argument("--spin", type=int, help="only this spin id")
-    args = parser.parse_args()
-
+def predict(spin_id=None, rule_version=DEFAULT_RULES, log=print):
+    """Save automatic and assisted predictions for one spin (or all)."""
     model_version = f"{rotation.VERSION}+{positions.VERSION}+{positions.VARIATION_VERSION}"
-    spins = rotation.load_spins(args.spin)
-    pose = positions.load_frames(args.spin)
+    spins = rotation.load_spins(spin_id)
+    pose = positions.load_frames(spin_id)
 
     load_dotenv(".env")
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        ruleset = rules.load_rules(conn, args.rules)
+        ruleset = rules.load_rules(conn, rule_version)
         for spin in spins:
             sid = spin["id"]
             segs = conn.execute(
@@ -56,10 +52,18 @@ def main():
                            predicted_level = excluded.predicted_level,
                            explanation = excluded.explanation,
                            created_at = now()""",
-                    (sid, model_version, args.rules, assisted, level, Jsonb(explanation)),
+                    (sid, model_version, rule_version, assisted, level, Jsonb(explanation)),
                 )
-                print(f"spin {sid:>3} {'assisted ' if assisted else 'automatic'} {explanation['summary']}")
-    print(f"Saved predictions for {len(spins)} spin(s): {model_version}, rules {args.rules}.")
+                log(f"spin {sid:>3} {'assisted ' if assisted else 'automatic'} {explanation['summary']}")
+    log(f"Saved predictions for {len(spins)} spin(s): {model_version}, rules {rule_version}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--rules", default=DEFAULT_RULES, help="rule version")
+    parser.add_argument("--spin", type=int, help="only this spin id")
+    args = parser.parse_args()
+    predict(args.spin, args.rules)
 
 
 if __name__ == "__main__":

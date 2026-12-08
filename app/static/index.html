@@ -917,8 +917,11 @@ function renderQueue() {
     st.className = "qstatus" + (item.status === "error" ? " error" : item.status === "done" ? " done" : "");
     st.textContent = {
       waiting: item.spinType ? "Ready" : "Choose a spin type",
-      processing: `Running pose estimation… ${item.elapsed || 0}s`,
-      done: `Added as spin ${item.spinId}` + (item.noPose ? ` · no pose in ${item.noPose} frames` : ""),
+      sending: "Sending…",
+      queued: `Queued (job ${item.jobId}) · waiting for a worker` +
+              ((item.queuedFor || 0) > 8 ? " · is worker.py running?" : ""),
+      running: `Processing on ${item.worker || "a worker"}… ${Math.round(item.seconds || 0)}s`,
+      done: `Done: spin ${item.spinId}, processed by ${item.worker}`,
       error: item.error,
     }[item.status];
     row.append(st);
@@ -973,11 +976,9 @@ function showPreview(name) {
 
 async function processQueue() {
   uploading = true;
-  let firstNew = null;
+  // Hand every waiting clip to the job queue at once; workers pick them up.
   for (const item of queue.filter(q => q.status === "waiting")) {
-    item.status = "processing";
-    item.elapsed = 0;
-    const timer = setInterval(() => { item.elapsed++; renderQueue(); }, 1000);
+    item.status = "sending";
     renderQueue();
     try {
       let res;
@@ -993,23 +994,48 @@ async function processQueue() {
         body.append("spin_type", item.spinType);
         res = await api("/api/upload", { method: "POST", body });
       }
-      item.status = "done";
-      item.spinId = res.spin_id;
-      item.noPose = res.frames_without_pose;
-      firstNew ??= res.spin_id;
-      spins = await api("/api/spins");
-      renderSummary();
-      renderList();
+      item.jobId = res.job_id;
+      item.status = "queued";
+      item.queuedSince = Date.now();
     } catch (err) {
       item.status = "error";
       item.error = "Failed: " + err.message;
-    } finally {
-      clearInterval(timer);
-      renderQueue();
     }
+    renderQueue();
   }
   uploading = false;
   renderQueue();
+  pollJobs();
+}
+
+let polling = false;
+async function pollJobs() {
+  if (polling) return;
+  polling = true;
+  let firstNew = null;
+  while (queue.some(q => q.status === "queued" || q.status === "running")) {
+    await new Promise(r => setTimeout(r, 1500));
+    let changed = false;
+    for (const item of queue.filter(q => q.status === "queued" || q.status === "running")) {
+      try {
+        const job = await api(`/api/jobs/${item.jobId}`);
+        item.worker = job.worker;
+        item.seconds = job.seconds;
+        item.queuedFor = (Date.now() - item.queuedSince) / 1000;
+        if (job.status === "running") item.status = "running";
+        if (job.status === "done") { item.status = "done"; item.spinId = job.spin_id; firstNew ??= job.spin_id; changed = true; }
+        if (job.status === "failed") { item.status = "error"; item.error = "Failed: " + job.error; }
+        if (job.status === "queued") item.status = "queued";  // requeued after a stopped worker
+      } catch { /* server busy; try again next round */ }
+    }
+    if (changed) {
+      spins = await api("/api/spins");
+      renderSummary();
+      renderList();
+    }
+    renderQueue();
+  }
+  polling = false;
   if (firstNew != null) select(firstNew);
 }
 

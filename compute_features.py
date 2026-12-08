@@ -21,15 +21,12 @@ import positions
 import rotation
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--spin", type=int, help="only this spin id")
-    args = parser.parse_args()
-
-    spins = rotation.load_spins(args.spin)
+def compute(spin_id=None, log=print):
+    """Compute and save features for one spin (or all). Returns the spin count."""
+    spins = rotation.load_spins(spin_id)
     if not spins:
-        raise SystemExit("No spins found.")
-    pose = positions.load_frames(args.spin)
+        raise ValueError("No spins found.")
+    pose = positions.load_frames(spin_id)
     version = f"{rotation.VERSION}+{positions.VERSION}"
 
     load_dotenv(".env")
@@ -79,9 +76,20 @@ def main():
                     )
 
             seg_text = ", ".join(f"{p} {r if r is not None else '?'}" for _, p, _, _, r in seg_rows)
-            print(f"spin {sid:>3}  {spin['file'][:22]:22} {revs:>3} revs"
+            log(f"spin {sid:>3}  {spin['file'][:22]:22} {revs:>3} revs"
                   + (f" {rpm:4.0f} rpm" if rpm else "") + f" | {seg_text}")
-    print(f"Saved features for {len(spins)} spin(s) with {version}.")
+    log(f"Saved features for {len(spins)} spin(s) with {version}.")
+    return len(spins)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--spin", type=int, help="only this spin id")
+    args = parser.parse_args()
+    try:
+        compute(args.spin)
+    except ValueError as e:
+        raise SystemExit(str(e))
 
 
 if __name__ == "__main__":

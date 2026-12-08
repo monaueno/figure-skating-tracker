@@ -38,6 +38,7 @@ erDiagram
   SPINS ||--o{ PREDICTIONS : predicted
   SPINS ||--o| COACH_LABELS : "labeled by coach"
   SPINS ||--o| SPIN_EMBEDDINGS : "optional"
+  SPINS |o--o{ JOBS : "produced by"
   RULE_VERSIONS ||--o{ RULE_PARAMETERS : "settings for"
   RULE_VERSIONS ||--o{ PREDICTIONS : "applied in"
   COACH_LABELS ||--o{ COACH_LABEL_FEATURES : "features present"
@@ -159,6 +160,16 @@ erDiagram
     text feature_code PK, FK
     int count
   }
+  JOBS {
+    bigint id PK
+    text file_url
+    text spin_type
+    text status "queued, running, done, failed"
+    int attempts
+    text worker
+    text error
+    bigint spin_id FK "nullable"
+  }
   SPIN_EMBEDDINGS {
     bigint spin_id PK, FK
     vector embedding
@@ -180,6 +191,7 @@ erDiagram
 - `spin_features.feature_version` records which counting method produced the values (`rotation.VERSION`, e.g. `rev-v1`). The `revolution_accuracy` view lines detected revolutions up with the coach's hand counts; `evaluate.py` summarizes it.
 - `coach_position_segments` is the coach's ground truth for positions: frame ranges with a position, an optional variation (catch-foot, Biellmann…) and the revolutions held. An exclusion constraint (`btree_gist`) stops two segments of one spin from overlapping, enforced by the database rather than application code. `position_segments` is the detector's version of the same thing, so the two can be compared. `counted` and `fail_reason` record whether an attempted variation counted and why not (not held long enough, position not reached, not difficult, repeated), and `coach_labels.attempted_level` records the planned level, so the rules can be checked on their reasoning, not just the final level.
 - `videos.dataset` marks each clip as `tuning` (used to develop the system) or `heldout` (only for the honest test). New videos default to held-out; `evaluate.py` and both accuracy views report the two sets separately.
+- `jobs` is the processing queue (see section 8).
 - Deleting a skater or video cascades to everything derived from it.
 - Row Level Security is enabled on every table with no policies, so Supabase's public Data API can't read or write them. The backend connects as `postgres`, which bypasses RLS.
 - Videos are stored in object storage. The database holds only the URL.
@@ -363,3 +375,25 @@ One INSERT per row pays a network round trip per row (3,861 x 31 ms ≈ 2 minute
 **Window functions.** The `spin_timeline` view walks each spin's detected positions in order with `ROW_NUMBER`, `LAG` (previous position, speed change) and a running `SUM` (revolutions so far), plus each segment's share of the spin and speed. The `spin_quality` view uses `LAG` for frame-to-frame motion and `percentile_cont` for medians.
 
 **Other database features used:** an exclusion constraint (`btree_gist`) so a spin's position segments can't overlap; CHECK constraints including all-or-nothing crop columns; cascading deletes; versioned rules stored as data (`rule_versions`, `rule_parameters`); `security_invoker` views and row level security on every table; transactional loading so a failed upload leaves nothing behind.
+
+## 8. Running it
+
+```bash
+.venv/bin/uvicorn app.main:app --reload     # the labeling page: http://127.0.0.1:8000
+.venv/bin/python worker.py                  # in a second terminal: processes queued videos
+```
+
+Uploading a video (or clicking Process on files already in `videos/`) only inserts a `queued` row in `jobs` and returns; the page shows live status. `worker.py` claims the oldest queued job, runs pose estimation, loading, features and predictions, and marks the job `done` (with the new spin) or `failed` (with the error). A new video appears on the page with its predicted level.
+
+Workers claim jobs with one atomic statement:
+
+```sql
+update jobs set status = 'running', worker = $1, attempts = attempts + 1, started_at = now()
+where id = (select id from jobs where status = 'queued'
+            order by created_at for update skip locked limit 1)
+returning id, file_url, spin_type;
+```
+
+`FOR UPDATE` locks the chosen row; `SKIP LOCKED` makes other workers skip rows that are already locked instead of waiting. Several workers can run at once (start `worker.py` in more terminals) without ever taking the same job; tested with two workers started simultaneously, each claimed a different job. Supporting pieces: a partial index on queued jobs only, a partial unique index so a file can't be queued twice at once, and jobs left `running` by a stopped worker are requeued (immediately on Ctrl+C, or after 15 minutes if the worker crashed).
+
+Command-line pipeline, without the page: `extract_pose.py` → `load_pose.py` → `compute_features.py` → `predict.py` → `evaluate.py`.

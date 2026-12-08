@@ -21,7 +21,9 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 from extract_pose import extract
+from compute_features import compute
 from load_pose import SPIN_TYPES, load, replace_keypoints
+from predict import predict
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
@@ -253,7 +255,7 @@ def unique_stem(filename):
 
 @app.post("/api/upload")
 def upload(file: UploadFile, spin_type: str = Form(...)):
-    """Save a clip, run pose estimation, and load it. The spin window starts as the
+    """Save a clip and queue it for the worker. The spin window starts as the
     whole clip; set the real start and end on the labeling page."""
     if spin_type not in SPIN_TYPES:
         raise HTTPException(400, f"Spin type must be one of {', '.join(SPIN_TYPES)}.")
@@ -277,39 +279,49 @@ def upload(file: UploadFile, spin_type: str = Form(...)):
         # Don't leave a partial copy behind.
         (ROOT / video).unlink(missing_ok=True)
         raise
-    # An uploaded file is our own copy, so remove it too if processing fails.
-    return process_video(video, spin_type, keep_video_on_error=False)
+    return enqueue(video, spin_type)
 
 
-def process_video(video, spin_type, keep_video_on_error):
-    """Run pose estimation on videos/<name> and load it, with the window set to
-    the whole clip. On failure, nothing is left half-processed."""
-    out_dir = ROOT / "output" / video.stem
-    try:
-        result = extract(ROOT / video, ROOT / "models" / "pose_landmarker_heavy.task",
-                         ROOT / "output", log=lambda *_: None)
-        loaded = load(out_dir, spin_type, 0, result["frames"] - 1, video=video,
-                      log=lambda *_: None)
-    except Exception as e:
-        shutil.rmtree(out_dir, ignore_errors=True)
-        if not keep_video_on_error:
-            (ROOT / video).unlink(missing_ok=True)
-        if isinstance(e, ValueError):
-            raise HTTPException(400, str(e))
-        raise HTTPException(500, f"Processing failed: {e}")
+def enqueue(video, spin_type):
+    """Queue a video for worker.py. Returns at once; the page polls the job."""
+    with connect() as conn:
+        try:
+            job = conn.execute(
+                "insert into jobs (file_url, spin_type) values (%s, %s) returning id",
+                (str(video), spin_type)).fetchone()
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(409, f"{video.name} is already queued or being processed.")
+    return {"job_id": job["id"], "file": video.name}
 
-    return {
-        "spin_id": loaded["spin_id"],
-        "file": video.name,
-        "frames": result["frames"],
-        "frames_without_pose": len(result["missing"]),
-    }
+
+JOB_FIELDS = """id, split_part(file_url, '/', 2) as file, spin_type, status, attempts, worker,
+                error, spin_id, created_at, started_at, finished_at,
+                extract(epoch from coalesce(finished_at, now()) - coalesce(started_at, now())) as seconds"""
+
+
+@app.get("/api/jobs")
+def jobs():
+    """The 20 most recent jobs, newest first."""
+    with connect() as conn:
+        return conn.execute(f"select {JOB_FIELDS} from jobs order by id desc limit 20").fetchall()
+
+
+@app.get("/api/jobs/{job_id}")
+def job(job_id: int):
+    with connect() as conn:
+        row = conn.execute(f"select {JOB_FIELDS} from jobs where id = %s", (job_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Job not found.")
+    return row
 
 
 def unprocessed_files():
-    """Video files sitting directly in videos/ that aren't in the database yet."""
+    """Video files sitting directly in videos/ that aren't in the database yet
+    and aren't already queued or being processed."""
     with connect() as conn:
-        loaded = {r["file_url"] for r in conn.execute("select file_url from videos")}
+        loaded = {r["file_url"] for r in conn.execute(
+            """select file_url from videos
+               union select file_url from jobs where status in ('queued', 'running')""")}
     files = []
     for p in sorted((ROOT / "videos").iterdir()):
         rel = f"videos/{p.name}"
@@ -334,8 +346,7 @@ def process_folder_file(item: FolderFile):
     # Only accept names from the folder listing, never arbitrary paths.
     if item.file not in unprocessed_files():
         raise HTTPException(400, f"{item.file} isn't an unprocessed video in videos/.")
-    # This is the user's own file: keep it even if processing fails.
-    return process_video(Path("videos") / item.file, item.spin_type, keep_video_on_error=True)
+    return enqueue(Path("videos") / item.file, item.spin_type)
 
 
 @app.get("/preview/{name}")
@@ -416,5 +427,9 @@ def reprocess_with_crop(spin_id: int, body: CropIn):
     (tmp_root / video.stem).rename(final_dir)
     shutil.rmtree(old_dir, ignore_errors=True)
     shutil.rmtree(tmp_root, ignore_errors=True)
+
+    # New keypoints mean new features and predictions.
+    compute(spin_id, log=lambda *_: None)
+    predict(spin_id, log=lambda *_: None)
 
     return {"frames": result["frames"], "frames_without_pose": len(result["missing"])}
