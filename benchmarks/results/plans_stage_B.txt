@@ -1,0 +1,46 @@
+Stage B: indexes from production's unique constraints
+
+-- Q1 load a spin's joints
+Nested Loop  (cost=0.99..1504.64 rows=696 width=23) (actual time=0.051..7.000 rows=5013 loops=1)
+  Buffers: shared hit=2455
+  ->  Nested Loop  (cost=0.56..45.29 rows=84 width=12) (actual time=0.030..0.237 rows=572 loops=1)
+        Buffers: shared hit=14
+        ->  Index Scan using spins_pkey on spins s  (cost=0.14..2.36 rows=1 width=16) (actual time=0.007..0.008 rows=1 loops=1)
+              Index Cond: (id = 8008)
+              Buffers: shared hit=2
+        ->  Index Scan using frames_spin_frame on frames f  (cost=0.42..42.08 rows=84 width=20) (actual time=0.021..0.140 rows=572 loops=1)
+              Index Cond: ((spin_id = 8008) AND (frame_no >= s.start_frame) AND (frame_no <= s.end_frame))
+              Buffers: shared hit=12
+  ->  Index Scan using keypoints_frame_joint on keypoints k  (cost=0.42..17.28 rows=9 width=27) (actual time=0.008..0.010 rows=9 loops=572)
+        Index Cond: ((frame_id = f.id) AND (joint = ANY ('{nose,left_shoulder,right_shoulder,left_hip,right_hip,left_knee,right_knee,left_ankle,right_ankle}'::text[])))
+        Buffers: shared hit=2441
+Planning:
+  Buffers: shared hit=14
+Planning Time: 0.284 ms
+Execution Time: 7.302 ms
+
+-- Q2 pose coverage per frame
+GroupAggregate  (cost=0.84..8833.86 rows=508 width=12) (actual time=0.046..5.952 rows=676 loops=1)
+  Group Key: f.frame_no
+  Buffers: shared hit=2891
+  ->  Nested Loop Left Join  (cost=0.84..8783.99 rows=8958 width=12) (actual time=0.030..4.919 rows=8608 loops=1)
+        Buffers: shared hit=2891
+        ->  Index Scan using frames_spin_frame on frames f  (cost=0.42..245.28 rows=752 width=12) (actual time=0.020..0.150 rows=676 loops=1)
+              Index Cond: (spin_id = 8008)
+              Buffers: shared hit=16
+        ->  Index Scan using keypoints_frame_joint on keypoints k  (cost=0.42..11.22 rows=13 width=16) (actual time=0.003..0.005 rows=13 loops=676)
+              Index Cond: (frame_id = f.id)
+              Buffers: shared hit=2875
+Planning:
+  Buffers: shared hit=14
+Planning Time: 0.228 ms
+Execution Time: 6.035 ms
+
+-- W insert one spin's keypoints (rolled back)
+Insert on keypoints  (cost=0.00..240.64 rows=0 width=0) (actual time=55.248..55.249 rows=0 loops=1)
+  Buffers: shared hit=63937 dirtied=4 written=4, local hit=128
+  ->  Seq Scan on write_rows  (cost=0.00..240.64 rows=11264 width=64) (actual time=0.012..1.289 rows=8593 loops=1)
+        Buffers: local hit=128
+Planning Time: 0.052 ms
+Trigger for constraint keypoints_frame_id_fkey: time=91.889 calls=8593
+Execution Time: 147.973 ms

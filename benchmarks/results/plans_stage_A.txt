@@ -1,0 +1,63 @@
+Stage A: primary keys only
+
+-- Q1 load a spin's joints
+Gather  (cost=2712.64..23367.91 rows=642 width=22) (actual time=43.571..145.584 rows=5013 loops=1)
+  Workers Planned: 1
+  Workers Launched: 1
+  Buffers: shared hit=11159
+  ->  Hash Join  (cost=1712.64..22303.71 rows=378 width=22) (actual time=40.558..133.631 rows=2506 loops=2)
+        Hash Cond: (k.frame_id = f.id)
+        Buffers: shared hit=11159
+        ->  Parallel Seq Scan on keypoints k  (cost=0.02..19010.86 rows=420389 width=26) (actual time=0.015..93.067 rows=357818 loops=2)
+              Filter: (joint = ANY ('{nose,left_shoulder,right_shoulder,left_hip,right_hip,left_knee,right_knee,left_ankle,right_ankle}'::text[]))
+              Rows Removed by Filter: 159030
+              Buffers: shared hit=9890
+        ->  Hash  (cost=1711.64..1711.64 rows=78 width=12) (actual time=6.366..6.368 rows=572 loops=2)
+              Buckets: 1024  Batches: 1  Memory Usage: 35kB
+              Buffers: shared hit=1236
+              ->  Nested Loop  (cost=0.14..1711.64 rows=78 width=12) (actual time=3.052..6.244 rows=572 loops=2)
+                    Join Filter: ((f.frame_no >= s.start_frame) AND (f.frame_no <= s.end_frame))
+                    Rows Removed by Join Filter: 104
+                    Buffers: shared hit=1236
+                    ->  Index Scan using spins_pkey on spins s  (cost=0.14..2.36 rows=1 width=16) (actual time=0.016..0.018 rows=1 loops=2)
+                          Index Cond: (id = 8008)
+                          Buffers: shared hit=8
+                    ->  Seq Scan on frames f  (cost=0.00..1698.69 rows=706 width=20) (actual time=2.929..6.124 rows=676 loops=2)
+                          Filter: (spin_id = 8008)
+                          Rows Removed by Filter: 86099
+                          Buffers: shared hit=1228
+Planning:
+  Buffers: shared hit=6
+Planning Time: 0.226 ms
+Execution Time: 145.905 ms
+
+-- Q2 pose coverage per frame
+HashAggregate  (cost=24690.10..24694.98 rows=488 width=12) (actual time=202.322..202.468 rows=676 loops=1)
+  Group Key: f.frame_no
+  Batches: 1  Memory Usage: 105kB
+  Buffers: shared hit=10504
+  ->  Hash Right Join  (cost=1707.51..24648.05 rows=8410 width=12) (actual time=55.683..200.726 rows=8608 loops=1)
+        Hash Cond: (k.frame_id = f.id)
+        Buffers: shared hit=10504
+        ->  Seq Scan on keypoints k  (cost=0.00..20226.95 rows=1033695 width=16) (actual time=0.014..76.720 rows=1033695 loops=1)
+              Buffers: shared hit=9890
+        ->  Hash  (cost=1698.69..1698.69 rows=706 width=12) (actual time=5.941..5.941 rows=676 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 40kB
+              Buffers: shared hit=614
+              ->  Seq Scan on frames f  (cost=0.00..1698.69 rows=706 width=12) (actual time=2.721..5.820 rows=676 loops=1)
+                    Filter: (spin_id = 8008)
+                    Rows Removed by Filter: 86099
+                    Buffers: shared hit=614
+Planning:
+  Buffers: shared hit=6
+Planning Time: 0.163 ms
+Execution Time: 202.553 ms
+
+-- W insert one spin's keypoints (rolled back)
+Insert on keypoints  (cost=0.00..240.64 rows=0 width=0) (actual time=30.422..30.422 rows=0 loops=1)
+  Buffers: shared hit=38150, local hit=128
+  ->  Seq Scan on write_rows  (cost=0.00..240.64 rows=11264 width=64) (actual time=0.011..1.194 rows=8593 loops=1)
+        Buffers: local hit=128
+Planning Time: 0.051 ms
+Trigger for constraint keypoints_frame_id_fkey: time=86.827 calls=8593
+Execution Time: 118.050 ms

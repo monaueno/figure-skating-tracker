@@ -314,6 +314,22 @@ Most of the gap is features the system can't see. If the coach's uncheckable fea
 
 Both assisted misses (spins 12 and 15) are the 8-revolutions feature, which the system measures itself: one is held in a sit variation it can't see, the other is a camel counted at 6.2 revolutions.
 
+**Held-out test.** Everything above was tuned on the same 11 spins, so those numbers are optimistic. Two new spins (a combination and a layback, both phone screen recordings) were labeled and then run once through the unchanged system (rev-v2, pos-v2, var-v1, rules isu-2026-27-v1). Nothing was adjusted afterwards.
+
+| Measure | Tuning set (11 spins) | Held-out (2 spins) |
+|---|---|---|
+| Total revolutions, mean error | 1.00 | 2.5 (-3, +2) |
+| Revolutions per position segment, mean error | 0.29 | **0.14** |
+| Agrees on the 2-revolution rule | 7 / 12 | 3 / 4 (miss: 1.9 vs. 2) |
+| Frames in the right position | 90% | **55%** |
+| Level exact, automatic | 3 / 11 | 1 / 2 |
+| Level exact, assisted | 9 / 11 | 2 / 2 |
+| Level predicted too high | 0 | 0 |
+
+What held up: revolutions counted inside a position, assisted levels, and never overstating a level. What didn't: position detection on variations the tuning set didn't contain. A back camel (upper body arched up) was read as upright for the whole segment, and a back pancake sit (body folded over the leg) mostly as camel, because the position rules assume a forward-tilted torso for camel and dropped hips for sit. A front tuck sit (100%) and a layback (upright, 100%) were fine.
+
+Two spins is a very small test: this is an early signal, not a final accuracy. If position detection is improved, these two clips become tuning clips for that version, and it will need new held-out clips. Screen recordings also have an irregular frame rate (about 34-39 fps here), so speeds on these clips are approximate; revolution and position counts are unaffected.
+
 ## 7. Performance
 
 Reproduce with `benchmarks/` (`setup_bench.sql`, `run_benchmarks.py`, `copy_vs_insert.py`); full plans and tables are in `benchmarks/results/`. Index tests ran on a separate `bench` schema with 15 copies of the real spins (1,033,695 keypoints, about the README's 1,000-spin estimate), dropped afterwards.
