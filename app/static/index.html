@@ -246,13 +246,15 @@ function impliedLevel(chosen) {
 function renderSummary() {
   const labeled = spins.filter(s => s.true_level != null);
   const unusable = spins.filter(s => s.clip_quality === "unusable").length;
-  const both = labeled.filter(s => s.predicted_level != null && s.clip_quality !== "unusable");
+  const heldout = spins.filter(s => s.dataset === "heldout").length;
+  const both = labeled.filter(s => s.predicted_level != null && s.clip_quality !== "unusable" && s.dataset !== "heldout");
   const correct = both.filter(s => s.predicted_level === s.true_level).length;
   const assisted = both.filter(s => s.assisted_level === s.true_level).length;
   let text = `${spins.length} spins · ${labeled.length} labeled`;
   if (unusable) text += ` · ${unusable} unusable`;
-  text += both.length ? ` · correct: automatic ${correct}/${both.length}, assisted ${assisted}/${both.length}` + (unusable ? " (usable clips)" : "")
+  text += both.length ? ` · tuning set correct: automatic ${correct}/${both.length}, assisted ${assisted}/${both.length}` + (unusable ? " (usable clips)" : "")
                       : " · no predictions yet";
+  if (heldout) text += ` · ${heldout} held-out (run evaluate.py)`;
   document.getElementById("summary").textContent = text;
 }
 
@@ -269,6 +271,7 @@ function renderList() {
       <div class="title">Spin ${s.id} · ${s.spin_type}${drafts[s.id]?.dirty ? ' <span class="unsaved">● unsaved</span>' : ""}</div>
       <div class="file"></div>
       <div class="chips">
+        ${s.dataset === "heldout" ? `<span class="chip" title="held-out test clip">held-out</span>` : ""}
         <span class="chip">True ${short(s.true_level)}</span>
         <span class="chip ${predClass}" title="automatic prediction">Auto ${short(s.predicted_level)}</span>
         ${s.assisted_level != null ? `<span class="chip ${s.true_level == null ? "" : s.assisted_level === s.true_level ? "match" : "miss"}" title="assisted: plus features you confirmed">Asst ${short(s.assisted_level)}</span>` : ""}
@@ -285,6 +288,7 @@ function freshDraft(current) {
   return {
     spin_type: current.spin_type,
     clip_quality: current.clip_quality,
+    dataset: current.dataset,
     start_frame: current.start_frame,
     end_frame: current.end_frame,
     true_level: current.true_level,
@@ -528,6 +532,13 @@ function renderForm(keepStatus) {
         ${Object.entries(QUALITY_NAMES).map(([k, n]) => `<button class="btn ${draft.clip_quality === k ? "on" : ""}" data-quality="${k}">${n}</button>`).join("")}
       </div>
       <div class="hint" style="margin-top:6px">Your rating. Unusable clips are left out of accuracy. Say why in Notes.</div>
+      <div class="label" style="margin:12px 0 6px;font-weight:600">Dataset</div>
+      <div class="levels">
+        <button class="btn ${draft.dataset === "tuning" ? "on" : ""}" data-dataset="tuning">Tuning</button>
+        <button class="btn ${draft.dataset === "heldout" ? "on" : ""}" data-dataset="heldout">Held-out</button>
+      </div>
+      <div class="hint" style="margin-top:6px">Held-out clips test the system honestly: they're never used to adjust it.
+        Accuracy is reported separately for each set.</div>
     </div>
 
     <div class="card">
@@ -638,6 +649,11 @@ function renderForm(keepStatus) {
     list.appendChild(row);
   }
 
+  form.querySelectorAll("[data-dataset]").forEach(b => b.onclick = () => {
+    draft.dataset = b.dataset.dataset;
+    markDirty();
+    renderForm(true);
+  });
   form.querySelectorAll("[data-quality]").forEach(b => b.onclick = () => {
     draft.clip_quality = draft.clip_quality === b.dataset.quality ? null : b.dataset.quality;
     markDirty();

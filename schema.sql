@@ -27,6 +27,8 @@ create table videos (
     height      int    check (height > 0),
     -- Coach's rating of the footage. NULL = not reviewed yet.
     clip_quality text  check (clip_quality in ('good', 'poor', 'unusable')),
+    -- tuning: used to develop the system. heldout: only for the honest test.
+    dataset     text   not null default 'heldout' check (dataset in ('tuning', 'heldout')),
     -- Optional crop box (pixels). Pose estimation ran on just this box; keypoints
     -- are still fractions of the full frame. All four set together, or none.
     crop_x      int    check (crop_x >= 0),
@@ -321,7 +323,8 @@ select s.id                                    as spin_id,
        sf.revolutions                          as detected_revolutions,
        sf.revolutions - cl.true_revolutions    as error,
        abs(sf.revolutions - cl.true_revolutions) as abs_error,
-       v.crop_w is not null                    as cropped
+       v.crop_w is not null                    as cropped,
+       v.dataset
 from spins s
 join videos v         on v.id = s.video_id
 join spin_features sf on sf.spin_id = s.id
@@ -341,7 +344,8 @@ select p.spin_id,
        cl.true_level,
        p.predicted_level,
        p.predicted_level - cl.true_level as error,
-       (p.explanation ->> 'level_if_borderline_counts')::int as level_if_borderline_counts
+       (p.explanation ->> 'level_if_borderline_counts')::int as level_if_borderline_counts,
+       v.dataset
 from (
     select distinct on (spin_id, assisted) *
     from predictions
@@ -350,6 +354,38 @@ from (
 join spins s         on s.id = p.spin_id
 join videos v        on v.id = s.video_id
 join coach_labels cl on cl.spin_id = p.spin_id;
+
+-- spin_timeline: each spin's detected positions in order, using window functions.
+-- One row per position segment with the previous position, revolutions so far,
+-- share of the spin, and speed per segment with the change from the previous
+-- segment (the raw material for the "clear increase of speed" feature).
+
+create view spin_timeline with (security_invoker = true) as
+with seg as (
+    select ps.spin_id,
+           row_number() over w                         as segment_no,
+           lag(ps.position) over w                     as previous_position,
+           ps.position,
+           ps.start_frame,
+           ps.end_frame,
+           (ps.end_frame - ps.start_frame + 1) / v.fps as seconds,
+           ps.revolutions,
+           sum(ps.revolutions) over (w rows between unbounded preceding and current row) as revolutions_so_far,
+           ps.revolutions / nullif(sum(ps.revolutions) over (partition by ps.spin_id), 0) as share_of_spin,
+           ps.revolutions * 60 * v.fps / (ps.end_frame - ps.start_frame + 1) as rpm
+    from position_segments ps
+    join spins s  on s.id = ps.spin_id
+    join videos v on v.id = s.video_id
+    window w as (partition by ps.spin_id order by ps.start_frame)
+)
+select spin_id, segment_no, previous_position, position, start_frame, end_frame,
+       round(seconds::numeric, 2)             as seconds,
+       revolutions,
+       round(revolutions_so_far::numeric, 2)  as revolutions_so_far,
+       round((share_of_spin * 100)::numeric)  as percent_of_spin,
+       round(rpm::numeric)                    as rpm,
+       round((rpm - lag(rpm) over (partition by spin_id order by segment_no))::numeric) as rpm_change
+from seg;
 
 -- ---------------------------------------------------------------------------
 -- Row Level Security

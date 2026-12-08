@@ -8,8 +8,12 @@ Usage:
    including whether both agree on the 2-revolution rule.
 3. Predicted levels vs. true levels, and each checked feature vs. the coach's.
 Run compute_features.py and predict.py first.
+
+Each section is reported separately for the tuning set (clips used to develop
+the system) and the held-out set (the honest test). --dataset picks one.
 """
 
+import argparse
 import os
 from collections import Counter
 
@@ -28,7 +32,7 @@ select count(*)                                  as spins,
        count(*) filter (where abs_error <= 1)    as within_one,
        round(avg(error)::numeric, 2)             as mean_signed_error
 from revolution_accuracy
-where coalesce(clip_quality, 'good') <> 'unusable'
+where coalesce(clip_quality, 'good') <> 'unusable' and dataset = %(ds)s
 """
 
 BREAKDOWN = """
@@ -37,7 +41,7 @@ select {group}                                   as grp,
        round(avg(abs_error)::numeric, 2)         as mean_abs_error,
        count(*) filter (where abs_error <= 1)    as within_one
 from revolution_accuracy
-where coalesce(clip_quality, 'good') <> 'unusable'
+where coalesce(clip_quality, 'good') <> 'unusable' and dataset = %(ds)s
 group by 1
 order by mean_abs_error desc
 """
@@ -46,17 +50,35 @@ PER_SPIN = """
 select spin_id, file, spin_type, coalesce(clip_quality, 'unrated'), feature_version,
        true_revolutions, detected_revolutions, error
 from revolution_accuracy
+where dataset = %(ds)s
 order by abs_error desc, spin_id
 """
 
 
+DATASET_NAMES = {"tuning": "TUNING SET (used to develop the system)",
+                 "heldout": "HELD-OUT SET (never used for tuning: the honest test)"}
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dataset", choices=["tuning", "heldout"], help="only this set")
+    args = parser.parse_args()
     load_dotenv(".env")
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        spins, mae, exact, within, signed = conn.execute(SUMMARY).fetchone()
+        present = [d for (d,) in conn.execute("select distinct dataset from videos order by 1 desc")]
+        for ds in [args.dataset] if args.dataset else present:
+            print(f"\n{'=' * 70}\n{DATASET_NAMES[ds]}\n{'=' * 70}")
+            evaluate_dataset(conn, ds)
+
+
+def evaluate_dataset(conn, ds):
+    p = {"ds": ds}
+    if True:
+        spins, mae, exact, within, signed = conn.execute(SUMMARY, p).fetchone()
         if not spins:
-            raise SystemExit("Nothing to evaluate. Run compute_features.py and enter true revolutions.")
-        versions = [r[0] for r in conn.execute("select distinct feature_version from revolution_accuracy")]
+            print("No labeled spins with revolution counts in this set yet.")
+            return
+        versions = [r[0] for r in conn.execute("select distinct feature_version from revolution_accuracy where dataset = %(ds)s", p)]
         print(f"Revolution counter ({', '.join(versions)}) vs. coach counts, usable clips")
         print(f"  {spins} spins · mean error {mae} revolutions · exact {exact} · within ±1: {within} "
               f"· average bias {signed:+} (positive = overcounting)")
@@ -65,19 +87,19 @@ def main():
                              ("By clip quality", "coalesce(clip_quality, 'unrated')"),
                              ("Cropped?", "case when cropped then 'cropped' else 'full frame' end")]:
             print(f"\n{label}:")
-            for grp, n, m, w in conn.execute(BREAKDOWN.format(group=group)):
+            for grp, n, m, w in conn.execute(BREAKDOWN.format(group=group), p):
                 print(f"  {grp:14} {n:>2} spins · mean error {m} · within ±1: {w}")
 
         print("\nPer spin, worst first:")
         print(f"  {'spin':>4} {'file':24} {'type':12} {'quality':9} {'coach':>5} {'detected':>8} {'error':>6}")
-        for sid, f, t, q, v, truth, det, err in conn.execute(PER_SPIN):
+        for sid, f, t, q, v, truth, det, err in conn.execute(PER_SPIN, p):
             print(f"  {sid:>4} {f[:24]:24} {t:12} {q:9} {truth:>5g} {det:>8g} {err:>+6g}")
 
-        evaluate_positions(conn)
-        evaluate_levels(conn)
+        evaluate_positions(conn, ds)
+        evaluate_levels(conn, ds)
 
 
-def evaluate_positions(conn):
+def evaluate_positions(conn, ds):
     """Compare detected positions and revolutions with the coach's segments."""
     segs = conn.execute(
         """select g.spin_id, g.position, coalesce(g.variation, ''), g.start_frame, g.end_frame, g.revolutions
@@ -85,7 +107,8 @@ def evaluate_positions(conn):
            join spins s on s.id = g.spin_id
            join videos v on v.id = s.video_id
            where g.position <> 'transition' and coalesce(v.clip_quality, 'good') <> 'unusable'
-           order by g.spin_id, g.start_frame"""
+             and v.dataset = %s
+           order by g.spin_id, g.start_frame""", (ds,)
     ).fetchall()
     if not segs:
         print("\nNo coach position segments to compare with.")
@@ -128,14 +151,15 @@ def evaluate_positions(conn):
         print(f"  Agrees with the coach on the {MIN_REVS_IN_POSITION}-revolution rule: {rule_agree}/{rule_total}")
 
 
-def evaluate_levels(conn):
+def evaluate_levels(conn, ds):
     name = lambda l: "Base" if l == 0 else f"L{l}"
     results = {}
     for assisted in (False, True):
         results[assisted] = conn.execute(
             """select spin_id, file, true_level, predicted_level, error, level_if_borderline_counts, rule_version, model_version
                from level_accuracy where assisted = %s and coalesce(clip_quality, 'good') <> 'unusable'
-               order by spin_id""", (assisted,)).fetchall()
+                 and dataset = %s
+               order by spin_id""", (assisted, ds)).fetchall()
     auto, assisted = results[False], results[True]
     if not auto:
         print("\nNo predictions yet. Run predict.py.")
@@ -169,7 +193,8 @@ def evaluate_levels(conn):
                               where p.spin_id = la.spin_id and p.rule_version = la.rule_version and not p.assisted
                                 and p.model_version = la.model_version and x ->> 'feature' = %(c)s)
                from level_accuracy la
-               where not la.assisted and coalesce(la.clip_quality, 'good') <> 'unusable'""", {"c": code}).fetchall()
+               where not la.assisted and coalesce(la.clip_quality, 'good') <> 'unusable'
+                 and la.dataset = %(ds)s""", {"c": code, "ds": ds}).fetchall()
         tp = sum(c and d for _, c, d, _ in pairs)
         fp = sum(d and not c for _, c, d, _ in pairs)
         fn = [sid for sid, c, d, b in pairs if c and not d]

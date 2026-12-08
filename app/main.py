@@ -59,6 +59,8 @@ class LabelIn(BaseModel):
     spin_type: Literal[tuple(SPIN_TYPES)] | None = None
     # The coach's rating of the footage; None = not reviewed yet.
     clip_quality: Literal["good", "poor", "unusable"] | None = None
+    # Tuning clips were used to develop the system; held-out clips test it.
+    dataset: Literal["tuning", "heldout"] | None = None
     start_frame: int = Field(ge=0)
     end_frame: int = Field(ge=0)
     true_level: int | None = Field(default=None, ge=0, le=4)
@@ -91,7 +93,7 @@ def spins():
         return conn.execute(
             """
             select s.id, s.spin_type, s.start_frame, s.end_frame,
-                   v.id as video_id, v.file_url, v.fps, v.clip_quality, v.width, v.height,
+                   v.id as video_id, v.file_url, v.fps, v.clip_quality, v.dataset, v.width, v.height,
                    v.crop_x, v.crop_y, v.crop_w, v.crop_h,
                    q.pose_found_rate, q.skater_size, q.skeleton_jumps, q.jitter,
                    (select count(*) from frames f where f.spin_id = s.id) as n_frames,
@@ -175,9 +177,9 @@ def save_label(spin_id: int, label: LabelIn):
                     (label.start_frame, label.end_frame, label.spin_type, spin_id),
                 )
                 conn.execute(
-                    """update videos set clip_quality = %s
+                    """update videos set clip_quality = %s, dataset = coalesce(%s, dataset)
                        where id = (select video_id from spins where id = %s)""",
-                    (label.clip_quality, spin_id),
+                    (label.clip_quality, label.dataset, spin_id),
                 )
                 if label.true_level is None:
                     # No level means no label; feature labels go with it (cascade).

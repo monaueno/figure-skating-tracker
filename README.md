@@ -57,6 +57,7 @@ erDiagram
     int width
     int height
     text clip_quality "nullable"
+    text dataset "tuning or heldout"
     int crop_x "crop box, all four or none"
     int crop_y
     int crop_w
@@ -178,6 +179,7 @@ erDiagram
 - `videos.crop_*` is an optional box (pixels) that pose estimation ran inside. MediaPipe shrinks the whole frame to about 256 px before finding people, so a skater filmed from far away is easily missed or confused with others; cropping to where the skater spins fixed this on test footage (pose found in 30% of frames uncropped, 98% cropped). Keypoints are still stored as fractions of the full frame, so cropped and uncropped clips are comparable, and reprocessing with a crop replaces only `keypoints`, keeping frames, windows and labels.
 - `spin_features.feature_version` records which counting method produced the values (`rotation.VERSION`, e.g. `rev-v1`). The `revolution_accuracy` view lines detected revolutions up with the coach's hand counts; `evaluate.py` summarizes it.
 - `coach_position_segments` is the coach's ground truth for positions: frame ranges with a position, an optional variation (catch-foot, Biellmann…) and the revolutions held. An exclusion constraint (`btree_gist`) stops two segments of one spin from overlapping, enforced by the database rather than application code. `position_segments` is the detector's version of the same thing, so the two can be compared. `counted` and `fail_reason` record whether an attempted variation counted and why not (not held long enough, position not reached, not difficult, repeated), and `coach_labels.attempted_level` records the planned level, so the rules can be checked on their reasoning, not just the final level.
+- `videos.dataset` marks each clip as `tuning` (used to develop the system) or `heldout` (only for the honest test). New videos default to held-out; `evaluate.py` and both accuracy views report the two sets separately.
 - Deleting a skater or video cascades to everything derived from it.
 - Row Level Security is enabled on every table with no policies, so Supabase's public Data API can't read or write them. The backend connects as `postgres`, which bypasses RLS.
 - Videos are stored in object storage. The database holds only the URL.
@@ -311,3 +313,37 @@ Most of the gap is features the system can't see. If the coach's uncheckable fea
 | Assisted | **9 / 11** | **11 / 11** | 0 |
 
 Both assisted misses (spins 12 and 15) are the 8-revolutions feature, which the system measures itself: one is held in a sit variation it can't see, the other is a camel counted at 6.2 revolutions.
+
+## 7. Performance
+
+Reproduce with `benchmarks/` (`setup_bench.sql`, `run_benchmarks.py`, `copy_vs_insert.py`); full plans and tables are in `benchmarks/results/`. Index tests ran on a separate `bench` schema with 15 copies of the real spins (1,033,695 keypoints, about the README's 1,000-spin estimate), dropped afterwards.
+
+**Indexes** (EXPLAIN ANALYZE, median of 5 warm runs):
+
+| Query | A: primary keys only | B: production indexes | C: + covering index |
+|---|---|---|---|
+| Load a spin's joints (pipeline read) | 150 ms, seq scans | **7.3 ms**, index scans | 6.5 ms, index-only scan |
+| Pose coverage per frame | 202 ms | **6.0 ms** | 6.0 ms |
+| Delete a spin (cascade through 297 frames) | **22.2 s** | **44 ms** | 26 ms |
+| Insert one spin's keypoints (8,593 rows) | 118 ms | 172 ms | 181 ms |
+| Index size | 42 MB | 84 MB | 102 MB |
+
+- Production's unique constraints, `frames (spin_id, frame_no)` and `keypoints (frame_id, joint)`, already create the indexes that matter: reads are 20-35x faster.
+- The biggest effect is the cascading delete. Postgres doesn't index foreign-key columns automatically, so without an index on `keypoints.frame_id` each of the 297 deleted frames triggers a full scan of a million keypoints (22 seconds). The unique index covers that column, making it 500x faster.
+- Indexes cost about 45% more time per insert, which is fine for this read-heavy workload.
+- A covering index (`INCLUDE (x, y, z, visibility)`) enables index-only scans but saves under 1 ms here while adding 18 MB, because the data fits in memory. Not worth it at this size; production keeps option B.
+
+**COPY vs. INSERT** (one spin, 3,861 keypoints, laptop to Supabase, 31 ms round trip):
+
+| Method | Time | vs. COPY |
+|---|---|---|
+| One INSERT per row | 114.7 s | 640x slower |
+| executemany (pipelined) | 0.32 s | 1.8x |
+| Multi-row INSERT, 1,000 per statement | 0.46 s | 2.6x |
+| **COPY** (used by `load_pose.py`) | **0.18 s** | — |
+
+One INSERT per row pays a network round trip per row (3,861 x 31 ms ≈ 2 minutes). COPY streams everything in one command.
+
+**Window functions.** The `spin_timeline` view walks each spin's detected positions in order with `ROW_NUMBER`, `LAG` (previous position, speed change) and a running `SUM` (revolutions so far), plus each segment's share of the spin and speed. The `spin_quality` view uses `LAG` for frame-to-frame motion and `percentile_cont` for medians.
+
+**Other database features used:** an exclusion constraint (`btree_gist`) so a spin's position segments can't overlap; CHECK constraints including all-or-nothing crop columns; cascading deletes; versioned rules stored as data (`rule_versions`, `rule_parameters`); `security_invoker` views and row level security on every table; transactional loading so a failed upload leaves nothing behind.
